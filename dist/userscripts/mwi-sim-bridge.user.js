@@ -2,7 +2,7 @@
 // @name         MWI Combat Simulator Bridge (c1 Enhanced)
 // @name:zh-CN   MWI 战斗模拟器桥接脚本 (c1 增强版)
 // @namespace    https://github.com/c12597259/MWICombatSimulatorTest
-// @version      2.1.2
+// @version      2.1.3
 // @description  Lightweight zero-lag read-only bridge that captures MWI character, party, teammate profiles, talismans, and combat shrines via filtered WebSocket hooks (compatible with MWITools cache).
 // @description:zh-CN 轻量零卡顿只读桥接脚本：通过消息类型预过滤监听 WebSocket，捕获自身/队伍/队友资料/符石/战斗神龛（并兼容 MWITools 缓存），供本战斗模拟器一键导入。
 // @match        https://www.milkywayidle.com/*
@@ -32,6 +32,7 @@
         SHRINES: "mwi_sim_bridge_shrines_v2",
         BATTLE: "mwi_sim_bridge_battle_v2",
         SHOP_ITEMS: "mwi_sim_bridge_shop_items_v1",
+        GUILD_SCORE: "mwi_sim_bridge_guild_score_v1",
     };
 
     const DUNGEON_TOKEN_SET = new Set([
@@ -447,19 +448,46 @@
         }
         if (!msg || msg.type !== msgType) return;
 
-        if (msgType === "init_client_data" && msg.shopItemDetailMap && typeof msg.shopItemDetailMap === "object") {
-            const filtered = {};
-            for (const [key, item] of Object.entries(msg.shopItemDetailMap)) {
-                const costs = Array.isArray(item?.costs) ? item.costs : [];
-                if (item?.itemHrid && costs.some((c) => DUNGEON_TOKEN_SET.has(c?.itemHrid))) {
-                    filtered[key] = {
-                        itemHrid: item.itemHrid,
-                        costs: costs.map((c) => ({ itemHrid: c.itemHrid, count: Number(c.count) || 0 })),
-                    };
+        if (msgType === "init_client_data") {
+            if (msg.shopItemDetailMap && typeof msg.shopItemDetailMap === "object") {
+                const filtered = {};
+                for (const [key, item] of Object.entries(msg.shopItemDetailMap)) {
+                    const costs = Array.isArray(item?.costs) ? item.costs : [];
+                    if (item?.itemHrid && costs.some((c) => DUNGEON_TOKEN_SET.has(c?.itemHrid))) {
+                        filtered[key] = {
+                            itemHrid: item.itemHrid,
+                            costs: costs.map((c) => ({ itemHrid: c.itemHrid, count: Number(c.count) || 0 })),
+                        };
+                    }
+                }
+                if (Object.keys(filtered).length > 0) {
+                    writeJson(KEYS.SHOP_ITEMS, filtered);
                 }
             }
-            if (Object.keys(filtered).length > 0) {
-                writeJson(KEYS.SHOP_ITEMS, filtered);
+            const guildBuffMap = msg.guildBuffDetailMap;
+            const guildTokenConversions = msg.itemDetailMap?.["/items/guild_token"]?.guildCreditConversions;
+            if (guildBuffMap && typeof guildBuffMap === "object" && Array.isArray(guildTokenConversions) && guildTokenConversions.length > 0) {
+                const combatGuildBuffs = [];
+                for (const detail of Object.values(guildBuffMap)) {
+                    if (detail?.isCombat === true && detail?.levelCosts) {
+                        combatGuildBuffs.push({
+                            guildBuffHrid: detail.guildBuffHrid ?? detail.hrid,
+                            shrineHrid: detail.shrineHrid,
+                            isCombat: true,
+                            levelCosts: detail.levelCosts,
+                        });
+                    }
+                }
+                if (combatGuildBuffs.length > 0) {
+                    writeJson(KEYS.GUILD_SCORE, {
+                        combatGuildBuffs,
+                        guildCreditConversions: guildTokenConversions.map((c) => ({
+                            creditItemHrid: c.creditItemHrid,
+                            guildTokenCount: Number(c.guildTokenCount ?? c.itemCount) || 0,
+                            creditCount: Number(c.creditCount) || 0,
+                        })),
+                    });
+                }
             }
             return;
         }
@@ -938,11 +966,12 @@
             isParty,
             missingTeammates,
             shopItemDetailMap: readJson(KEYS.SHOP_ITEMS, null),
+            guildScoreData: readJson(KEYS.GUILD_SCORE, null),
             simulationTime: 24,
         };
     }
 
-    const BRIDGE_VERSION = "2.1.2";
+    const BRIDGE_VERSION = "2.1.3";
     const BRIDGE_EVENTS = {
         READY: "mwi-sim-bridge-ready",
         PING: "mwi-sim-bridge-ping",

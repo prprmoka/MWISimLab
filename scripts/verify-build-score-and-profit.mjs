@@ -16,7 +16,7 @@ fs.writeFileSync(
     [
         `export { loadMarketDataObject, getTaxFactor, resolveItemPrice, MARKET_TAX_RATE, setManualPriceOverride, clearManualPriceOverrides } from "../src/marketPrices.js";`,
         `export { computeProfitSummary, formatSmart } from "../src/profitDisplay.js";`,
-        `export { calculatePlayerBuildScore, formatScoreValue } from "../src/buildScore.js";`,
+        `export { calculatePlayerBuildScore, calculateGuildShrineScore, estimateEnhancedEquipmentCost, estimateRefinementCost, formatScoreValue } from "../src/buildScore.js";`,
     ].join("\n"),
     "utf8"
 );
@@ -118,6 +118,52 @@ assert.ok(populated.house > 0, "house score should be positive");
 assert.ok(populated.ability > 0, "ability score should be positive");
 assert.ok(populated.equipment > 0, "equipment score should be positive");
 assert.equal(populated.shrine, null, "shrine score should be null when conversions absent");
+
+// 5. Verify refinementCost is added for *_refined items and guildShrineScore calculates cleanly
+const mockPriceMap = {
+    "/items/pirate_refinement_shard": 500_000,
+    "/items/blooming_trident": 100_000_000,
+    "/items/ultra_enhancing_tea": 5000,
+    "/items/blessed_tea": 3000,
+    "/items/mirror_of_protection": 200_000,
+    "/items/philosophers_mirror": 5_000_000,
+    "/items/guild_credit": 10_000,
+};
+const mockFv = (hrid) => mockPriceMap[hrid] || 1000;
+assert.equal(mod.estimateRefinementCost("/items/blooming_trident_refined", mockFv), 300 * 500_000);
+assert.equal(mod.estimateRefinementCost("/items/blooming_trident", mockFv), 0);
+const baseEnh = mod.estimateEnhancedEquipmentCost("/items/blooming_trident", 5, "/item_locations/main_hand", mockFv);
+const refEnh = mod.estimateEnhancedEquipmentCost("/items/blooming_trident_refined", 5, "/item_locations/main_hand", mockFv);
+assert.equal(refEnh - baseEnh, 300 * 500_000);
+
+const mockGuildData = {
+    combatGuildBuffs: [
+        {
+            guildBuffHrid: "/guild_buffs/force",
+            shrineHrid: "/shrines/force",
+            isCombat: true,
+            levelCosts: {
+                "1": { guildTokenCost: 100, creditCosts: [{ itemHrid: "/items/guild_credit", count: 5 }] },
+                "2": { guildTokenCost: 200, creditCosts: [{ itemHrid: "/items/guild_credit", count: 10 }] },
+            },
+        },
+    ],
+    guildCreditConversions: [{ creditItemHrid: "/items/guild_credit", guildTokenCount: 1, creditCount: 2 }],
+};
+// tokenValue = 20_000; lv1 = 100*20k + 5*10k = 2.05M; lv2 = 200*20k + 10*10k = 4.10M; total = 6.15M
+assert.equal(mod.calculateGuildShrineScore({ force: 2 }, { guildScoreData: mockGuildData, fairValueFn: mockFv }), 6_150_000);
+const withShrine = mod.calculatePlayerBuildScore(
+    {
+        player: { attackLevel: 100, meleeLevel: 100, equipment: [] },
+        abilities: [],
+        houseRooms: {},
+        guildCombatBuffLevels: { force: 2 },
+    },
+    { fairValueFn: mockFv, guildScoreData: mockGuildData }
+);
+assert.equal(withShrine.shrine, 6.15);
+assert.equal(withShrine.total, withShrine.house + withShrine.ability + withShrine.equipment + 6.15);
+console.log("PASS refinementCost and guildShrineScore verification");
 assert.ok(Math.abs(populated.total - (populated.house + populated.ability + populated.equipment)) < 1e-9);
 console.log("PASS build score calculation & empty/shrine edge cases");
 

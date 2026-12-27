@@ -1,11 +1,138 @@
+import actionDetailMap from "./combatsimulator/data/actionDetailMap.json";
 import houseRoomDetailMap from "./combatsimulator/data/houseRoomDetailMap.json";
 import itemDetailMap from "./combatsimulator/data/itemDetailMap.json";
 import enhancementBonusTable from "./combatsimulator/data/enhancementLevelTotalBonusMultiplierTable.json";
 import { getTotalExperienceForLevel } from "./experienceLevelCalculator.js";
 import { getEnhancedFairValue } from "./marketPrices.js";
 
+export const GUILD_SCORE_CACHE_KEY = "mwi_sim_guild_score_data_v1";
 const SCORE_UNIT = 1000000;
 const EPSILON = 1e-9;
+
+const REFINEMENT_RECIPES = (() => {
+    const map = new Map();
+    for (const action of Object.values(actionDetailMap || {})) {
+        const inputs = Array.isArray(action?.inputItems) ? action.inputItems : [];
+        const outputs = Array.isArray(action?.outputItems) ? action.outputItems : [];
+        for (const out of outputs) {
+            if (out?.itemHrid && out.itemHrid.endsWith("_refined") && inputs.length > 0 && !map.has(out.itemHrid)) {
+                map.set(out.itemHrid, inputs);
+            }
+        }
+    }
+    return map;
+})();
+
+export function saveCachedGuildScoreData(data) {
+    if (typeof localStorage === "undefined" || !data || typeof data !== "object") return false;
+    const hasBuffs = Array.isArray(data.combatGuildBuffs) && data.combatGuildBuffs.length > 0;
+    const hasConv = Array.isArray(data.guildCreditConversions) && data.guildCreditConversions.length > 0;
+    if (!hasBuffs || !hasConv) return false;
+    try {
+        localStorage.setItem(GUILD_SCORE_CACHE_KEY, JSON.stringify({ updatedAt: Date.now(), ...data }));
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+export function loadCachedGuildScoreData() {
+    if (typeof localStorage === "undefined") return null;
+    try {
+        const raw = localStorage.getItem(GUILD_SCORE_CACHE_KEY);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        if (
+            parsed &&
+            Array.isArray(parsed.combatGuildBuffs) &&
+            parsed.combatGuildBuffs.length > 0 &&
+            Array.isArray(parsed.guildCreditConversions) &&
+            parsed.guildCreditConversions.length > 0
+        ) {
+            return parsed;
+        }
+        return null;
+    } catch {
+        return null;
+    }
+}
+
+export function estimateRefinementCost(itemHrid, fairValueFn = getEnhancedFairValue) {
+    if (!itemHrid || !itemHrid.endsWith("_refined")) return 0;
+    const inputs = REFINEMENT_RECIPES.get(itemHrid);
+    if (!inputs?.length) return 0;
+    let total = 0;
+    for (const input of inputs) {
+        const unitPrice = input.itemHrid === "/items/coin" ? 1 : fairValueFn(input.itemHrid, 0);
+        if (!(unitPrice > 0)) return 0;
+        total += unitPrice * (Number(input.count) || 0);
+    }
+    return total;
+}
+
+function resolveGuildBuffLevel(detail, levels) {
+    if (!levels || typeof levels !== "object") return 0;
+    const candidates = [detail?.guildBuffHrid, detail?.shrineHrid].filter(Boolean);
+    for (const hrid of candidates) {
+        const rec = levels[hrid];
+        const lv = Number(typeof rec === "object" && rec !== null ? (rec.level ?? rec.currentLevel ?? rec.activeLevel) : rec);
+        if (Number.isSafeInteger(lv) && lv > 0) return lv;
+    }
+    const shortKeys = ["force", "tempo", "spirit", "rarity", "scholar"];
+    const joined = candidates.join(" ").toLowerCase();
+    for (const key of shortKeys) {
+        if (joined.includes(key)) {
+            const lv = Number(levels[key]);
+            if (Number.isSafeInteger(lv) && lv > 0) return lv;
+        }
+    }
+    return 0;
+}
+
+export function calculateGuildShrineScore(guildCombatBuffLevels, {
+    guildScoreData = null,
+    fairValueFn = getEnhancedFairValue,
+} = {}) {
+    if (!guildCombatBuffLevels || typeof guildCombatBuffLevels !== "object") return null;
+    if (!guildScoreData || !Array.isArray(guildScoreData.combatGuildBuffs) || !Array.isArray(guildScoreData.guildCreditConversions)) {
+        return null;
+    }
+    let bestTokenValue = 0;
+    for (const conv of guildScoreData.guildCreditConversions) {
+        const creditHrid = conv?.creditItemHrid;
+        const tokenCount = Number(conv?.guildTokenCount ?? conv?.itemCount);
+        const creditCount = Number(conv?.creditCount);
+        if (!creditHrid || !(tokenCount > 0) || !(creditCount > 0)) continue;
+        const creditValue = fairValueFn(creditHrid, 0);
+        if (!(creditValue > 0)) continue;
+        bestTokenValue = Math.max(bestTokenValue, (creditValue * creditCount) / tokenCount);
+    }
+    if (!(bestTokenValue > 0)) return null;
+
+    let total = 0;
+    for (const detail of guildScoreData.combatGuildBuffs) {
+        const buffLevel = resolveGuildBuffLevel(detail, guildCombatBuffLevels);
+        if (!(buffLevel > 0)) continue;
+        const levelCosts = detail?.levelCosts;
+        if (!levelCosts) return null;
+        for (let lv = 1; lv <= buffLevel; lv++) {
+            const cost = levelCosts[lv] ?? levelCosts[String(lv)];
+            if (!cost) return null;
+            const guildTokenCount = Number(cost.guildTokenCost) || 0;
+            if (guildTokenCount > 0) {
+                total += guildTokenCount * bestTokenValue;
+            }
+            for (const creditCost of cost.creditCosts ?? []) {
+                const count = Number(creditCost?.count) || 0;
+                if (!(count > 0)) continue;
+                const creditValue = fairValueFn(creditCost.itemHrid, 0);
+                if (!(creditValue > 0)) return null;
+                total += count * creditValue;
+            }
+        }
+    }
+    return Number.isFinite(total) ? total : null;
+}
 
 const BASIC_BOOK_KEYS = [
     "poke",
@@ -314,7 +441,8 @@ export function estimateEnhancedEquipmentCost(itemHrid, targetLevel, itemLocatio
         }
     }
 
-    return Number.isFinite(bestCost) && bestCost > 0 ? bestCost : 0;
+    const refinementCost = estimateRefinementCost(itemHrid, fairValueFn);
+    return Number.isFinite(bestCost) && bestCost > 0 ? bestCost + refinementCost : 0;
 }
 
 function calculateHouseScore(houseRooms, fairValueFn) {
@@ -357,6 +485,11 @@ export function estimateEquipmentValue(itemHrid, enhancementLevel = 0, itemLocat
                 chosenValue = enhCost;
             }
         }
+    } else if (itemHrid.endsWith("_refined") && !(chosenValue > 0)) {
+        const baseItemHrid = itemHrid.replace("_refined", "");
+        const baseVal = fairValueFn(baseItemHrid, 0);
+        const refCost = estimateRefinementCost(itemHrid, fairValueFn);
+        if (baseVal > 0 && refCost > 0) chosenValue = baseVal + refCost;
     }
     return chosenValue > 0 ? chosenValue : 0;
 }
@@ -434,6 +567,7 @@ function hasMeaningfulPlayerData(data) {
 export function calculatePlayerBuildScore(playerData, {
     fairValueFn = getEnhancedFairValue,
     guildShrineScoreFn = null,
+    guildScoreData = undefined,
 } = {}) {
     if (!hasMeaningfulPlayerData(playerData)) {
         return {
@@ -454,6 +588,13 @@ export function calculatePlayerBuildScore(playerData, {
     let shrine = null;
     if (typeof guildShrineScoreFn === "function") {
         const raw = guildShrineScoreFn(playerData.guildCombatBuffLevels);
+        shrine = Number.isFinite(raw) ? raw / SCORE_UNIT : null;
+    } else {
+        const resolvedGuildData = guildScoreData !== undefined ? guildScoreData : loadCachedGuildScoreData();
+        const raw = calculateGuildShrineScore(playerData.guildCombatBuffLevels, {
+            guildScoreData: resolvedGuildData,
+            fairValueFn,
+        });
         shrine = Number.isFinite(raw) ? raw / SCORE_UNIT : null;
     }
 

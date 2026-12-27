@@ -6,6 +6,7 @@
  */
 
 import { saveCachedDungeonShopItems } from "./dungeonProfit.js";
+import { saveCachedGuildScoreData } from "./buildScore.js";
 
 function parseImportPayload(rawText) {
     const trimmed = String(rawText ?? "").trim();
@@ -238,10 +239,16 @@ export function initMwitoolsImportBridge({ onAfterImport, showToast } = {}) {
         if (earlyMeta?.shopItemDetailMap && typeof earlyMeta.shopItemDetailMap === "object") {
             saveCachedDungeonShopItems(earlyMeta.shopItemDetailMap);
         }
+        if (earlyMeta?.guildScoreData && typeof earlyMeta.guildScoreData === "object") {
+            saveCachedGuildScoreData(earlyMeta.guildScoreData);
+        }
         const payload = applyImportPayloadThroughDom(text, { onAfterImport });
         const meta = payload?.meta || earlyMeta;
         if (meta !== earlyMeta && meta?.shopItemDetailMap && typeof meta.shopItemDetailMap === "object") {
             saveCachedDungeonShopItems(meta.shopItemDetailMap);
+        }
+        if (meta !== earlyMeta && meta?.guildScoreData && typeof meta.guildScoreData === "object") {
+            saveCachedGuildScoreData(meta.guildScoreData);
         }
         const importedCount = Array.isArray(meta?.importedPlayerPositions)
             ? meta.importedPlayerPositions.filter(Boolean).length

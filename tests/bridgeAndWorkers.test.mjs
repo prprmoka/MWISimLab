@@ -267,7 +267,7 @@ test("bridge v2.0 captures self, party, teammates, shrines, battle consumables a
 
     // Simulator side reads payload
     const sim = loadBridgeSandbox({ hostname: "127.0.0.1", gmStore });
-    assert.equal(sim.sandbox.window.__MWI_SIM_BRIDGE__.version, "2.1.2");
+    assert.equal(sim.sandbox.window.__MWI_SIM_BRIDGE__.version, "2.1.3");
     assert.ok(sim.dispatched.includes("mwi-sim-bridge-ready"));
     const payload = sim.sandbox.window.__MWI_SIM_BRIDGE__.getPayload();
 
@@ -411,7 +411,7 @@ test("bridge v2.1.1 responds over document CustomEvent channel when unsafeWindow
     sandbox.globalThis = sandbox;
     vm.runInContext(scriptSource, vm.createContext(sandbox));
 
-    assert.equal(sharedDocument.documentElement.getAttribute("data-mwi-sim-bridge-version"), "2.1.2");
+    assert.equal(sharedDocument.documentElement.getAttribute("data-mwi-sim-bridge-version"), "2.1.3");
 
     const response = await new Promise((resolve) => {
         const handler = (e) => {
@@ -443,6 +443,15 @@ test("bridge v2.1.2 captures only dungeon token entries from init_client_data.sh
             "/shop_items/kraken_fang": { itemHrid: "/items/kraken_fang", costs: [{ itemHrid: "/items/pirate_token", count: 2000 }] },
             "/shop_items/orions_star": { itemHrid: "/items/orions_star", costs: [{ itemHrid: "/items/constellation_token", count: 3000 }] },
         },
+        guildBuffDetailMap: {
+            "/guild_buffs/combat_force": { guildBuffHrid: "/guild_buffs/combat_force", shrineHrid: "/shrines/force", isCombat: true, levelCosts: { "1": { guildTokenCost: 10, creditCosts: [] } } },
+            "/guild_buffs/skilling_xp": { guildBuffHrid: "/guild_buffs/skilling_xp", isCombat: false, levelCosts: { "1": { guildTokenCost: 10, creditCosts: [] } } },
+        },
+        itemDetailMap: {
+            "/items/guild_token": {
+                guildCreditConversions: [{ creditItemHrid: "/items/guild_credit", guildTokenCount: 1, creditCount: 2 }],
+            },
+        },
     });
     pushFrame({
         type: "init_character_data",
@@ -456,6 +465,9 @@ test("bridge v2.1.2 captures only dungeon token entries from init_client_data.sh
     assert.ok(payload.shopItemDetailMap["/shop_items/kraken_fang"]);
     assert.ok(payload.shopItemDetailMap["/shop_items/orions_star"]);
     assert.equal(payload.shopItemDetailMap["/shop_items/apple"], undefined);
+    assert.equal(payload.guildScoreData.combatGuildBuffs.length, 1);
+    assert.equal(payload.guildScoreData.combatGuildBuffs[0].guildBuffHrid, "/guild_buffs/combat_force");
+    assert.equal(payload.guildScoreData.guildCreditConversions.length, 1);
 });
 
 test("simulationWorkerPool manual worker helpers clamp properly and default to min(4, max)", () => {
