@@ -163,6 +163,33 @@ const withShrine = mod.calculatePlayerBuildScore(
 );
 assert.equal(withShrine.shrine, 6.15);
 assert.equal(withShrine.total, withShrine.house + withShrine.ability + withShrine.equipment + 6.15);
+
+// Also verify untradable guild credit derived from min(materialValue * itemCount / creditCount).
+const derivedGuildData = {
+    combatGuildBuffs: mockGuildData.combatGuildBuffs,
+    guildCreditConversions: [{ creditItemHrid: "/items/untradable_credit", guildTokenCount: 1, creditCount: 2 }],
+    creditSources: [
+        { itemHrid: "/items/milk", guildCreditConversions: [{ creditItemHrid: "/items/untradable_credit", itemCount: 100, creditCount: 1 }] },
+        { itemHrid: "/items/cheese", guildCreditConversions: [{ creditItemHrid: "/items/untradable_credit", itemCount: 5, creditCount: 1 }] },
+    ],
+};
+const derivedFv = (hrid) => (hrid === "/items/milk" ? 100 : hrid === "/items/cheese" ? 1000 : 0);
+// creditValue = min(100*100/1=10000, 1000*5/1=5000) = 5000; tokenValue = 5000*2/1 = 10000
+// lv1: 100*10000 = 1_000_000; lv2: 200*10000 = 2_000_000 (creditCosts ignored only when creditItemHrid matches untradable)
+const derivedNoCreditCost = {
+    ...derivedGuildData,
+    combatGuildBuffs: [{
+        guildBuffHrid: "/guild_buffs/force",
+        shrineHrid: "/shrines/force",
+        isCombat: true,
+        levelCosts: {
+            "1": { guildTokenCost: 100, creditCosts: [{ itemHrid: "/items/untradable_credit", count: 5 }] },
+            "2": { guildTokenCost: 200, creditCosts: [{ itemHrid: "/items/untradable_credit", count: 10 }] },
+        },
+    }],
+};
+// lv1 = 100*10k + 5*5k = 1_025_000; lv2 = 200*10k + 10*5k = 2_050_000; total = 3_075_000
+assert.equal(mod.calculateGuildShrineScore({ force: 2 }, { guildScoreData: derivedNoCreditCost, fairValueFn: derivedFv }), 3_075_000);
 console.log("PASS refinementCost and guildShrineScore verification");
 assert.ok(Math.abs(populated.total - (populated.house + populated.ability + populated.equipment)) < 1e-9);
 console.log("PASS build score calculation & empty/shrine edge cases");

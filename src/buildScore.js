@@ -97,13 +97,36 @@ export function calculateGuildShrineScore(guildCombatBuffLevels, {
     if (!guildScoreData || !Array.isArray(guildScoreData.combatGuildBuffs) || !Array.isArray(guildScoreData.guildCreditConversions)) {
         return null;
     }
+    const creditSources = Array.isArray(guildScoreData.creditSources) ? guildScoreData.creditSources : [];
+    const creditCache = new Map();
+    const getCreditValue = (creditHrid) => {
+        if (!creditHrid) return 0;
+        if (creditCache.has(creditHrid)) return creditCache.get(creditHrid);
+        let best = Number.POSITIVE_INFINITY;
+        for (const src of creditSources) {
+            if (!src?.itemHrid || src.itemHrid === "/items/guild_token") continue;
+            const matVal = fairValueFn(src.itemHrid, 0);
+            if (!(matVal > 0)) continue;
+            for (const conv of src.guildCreditConversions ?? []) {
+                if (conv?.creditItemHrid !== creditHrid) continue;
+                const itemCount = Number(conv.itemCount);
+                const creditCount = Number(conv.creditCount);
+                if (!(itemCount > 0) || !(creditCount > 0)) continue;
+                best = Math.min(best, (matVal * itemCount) / creditCount);
+            }
+        }
+        const resolved = Number.isFinite(best) && best > 0 ? best : (fairValueFn(creditHrid, 0) || 0);
+        creditCache.set(creditHrid, resolved);
+        return resolved;
+    };
+
     let bestTokenValue = 0;
     for (const conv of guildScoreData.guildCreditConversions) {
         const creditHrid = conv?.creditItemHrid;
         const tokenCount = Number(conv?.guildTokenCount ?? conv?.itemCount);
         const creditCount = Number(conv?.creditCount);
         if (!creditHrid || !(tokenCount > 0) || !(creditCount > 0)) continue;
-        const creditValue = fairValueFn(creditHrid, 0);
+        const creditValue = getCreditValue(creditHrid);
         if (!(creditValue > 0)) continue;
         bestTokenValue = Math.max(bestTokenValue, (creditValue * creditCount) / tokenCount);
     }
@@ -125,7 +148,7 @@ export function calculateGuildShrineScore(guildCombatBuffLevels, {
             for (const creditCost of cost.creditCosts ?? []) {
                 const count = Number(creditCost?.count) || 0;
                 if (!(count > 0)) continue;
-                const creditValue = fairValueFn(creditCost.itemHrid, 0);
+                const creditValue = getCreditValue(creditCost.itemHrid);
                 if (!(creditValue > 0)) return null;
                 total += count * creditValue;
             }

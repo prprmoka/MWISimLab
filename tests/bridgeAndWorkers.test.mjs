@@ -267,7 +267,7 @@ test("bridge v2.0 captures self, party, teammates, shrines, battle consumables a
 
     // Simulator side reads payload
     const sim = loadBridgeSandbox({ hostname: "127.0.0.1", gmStore });
-    assert.equal(sim.sandbox.window.__MWI_SIM_BRIDGE__.version, "2.1.3");
+    assert.equal(sim.sandbox.window.__MWI_SIM_BRIDGE__.version, "2.1.4");
     assert.ok(sim.dispatched.includes("mwi-sim-bridge-ready"));
     const payload = sim.sandbox.window.__MWI_SIM_BRIDGE__.getPayload();
 
@@ -411,7 +411,7 @@ test("bridge v2.1.1 responds over document CustomEvent channel when unsafeWindow
     sandbox.globalThis = sandbox;
     vm.runInContext(scriptSource, vm.createContext(sandbox));
 
-    assert.equal(sharedDocument.documentElement.getAttribute("data-mwi-sim-bridge-version"), "2.1.3");
+    assert.equal(sharedDocument.documentElement.getAttribute("data-mwi-sim-bridge-version"), "2.1.4");
 
     const response = await new Promise((resolve) => {
         const handler = (e) => {
@@ -451,6 +451,10 @@ test("bridge v2.1.2 captures only dungeon token entries from init_client_data.sh
             "/items/guild_token": {
                 guildCreditConversions: [{ creditItemHrid: "/items/guild_credit", guildTokenCount: 1, creditCount: 2 }],
             },
+            "/items/milk": {
+                hrid: "/items/milk",
+                guildCreditConversions: [{ creditItemHrid: "/items/guild_credit", itemCount: 100, creditCount: 1 }],
+            },
         },
     });
     pushFrame({
@@ -468,6 +472,8 @@ test("bridge v2.1.2 captures only dungeon token entries from init_client_data.sh
     assert.equal(payload.guildScoreData.combatGuildBuffs.length, 1);
     assert.equal(payload.guildScoreData.combatGuildBuffs[0].guildBuffHrid, "/guild_buffs/combat_force");
     assert.equal(payload.guildScoreData.guildCreditConversions.length, 1);
+    assert.equal(payload.guildScoreData.creditSources.length, 1);
+    assert.equal(payload.guildScoreData.creditSources[0].itemHrid, "/items/milk");
 });
 
 test("simulationWorkerPool manual worker helpers clamp properly and default to min(4, max)", () => {
