@@ -73,6 +73,7 @@ import {
     normalizeGuildCombatShrineLevel,
     normalizeGuildCombatShrineLevels,
     resolveImportedGuildCombatShrineLevels,
+    teamWithShrineLevels,
 } from "./guildCombatShrines.js";
 import { compareTeamPresetWithCurrent } from "./teamPresetComparison.js";
 import {
@@ -8307,7 +8308,7 @@ async function copyLoadout(data, successKey) {
 }
 
 function doGroupExport() {
-    return copyLoadout(playerDataMap, "common:messages.groupCopied");
+    return copyLoadout(teamWithShrineLevels(playerDataMap), "common:messages.groupCopied");
 }
 
 function doSoloExport() {
@@ -8424,7 +8425,7 @@ function doGroupImport() {
             }
         }
     } else {
-        playerDataMap = JSON.parse(value);
+        playerDataMap = teamWithShrineLevels(JSON.parse(value));
         for (let i of ['1', '2', '3', '4', '5']) {
             if (typeof playerDataMap[i] === "string") {
                 playerDataMap[i] = normalizePlayerImportData(i, playerDataMap[i]);
