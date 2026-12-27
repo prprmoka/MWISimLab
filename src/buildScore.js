@@ -4,6 +4,7 @@ import itemDetailMap from "./combatsimulator/data/itemDetailMap.json";
 import enhancementBonusTable from "./combatsimulator/data/enhancementLevelTotalBonusMultiplierTable.json";
 import { getTotalExperienceForLevel } from "./experienceLevelCalculator.js";
 import { getEnhancedFairValue } from "./marketPrices.js";
+import { BRIDGE_RECOMMENDED_VERSION } from "./simSettings.js";
 
 export const GUILD_SCORE_CACHE_KEY = "mwi_sim_guild_score_data_v1";
 const SCORE_UNIT = 1000000;
@@ -616,7 +617,7 @@ export function calculatePlayerBuildScore(playerData, {
     } else {
         const resolvedGuildData = guildScoreData !== undefined ? guildScoreData : loadCachedGuildScoreData();
         if (!resolvedGuildData) {
-            shrineReason = "未同步神龛数据（需更新桥接脚本至 v2.1.5，刷新游戏页后重新点插件导入）";
+            shrineReason = `未同步神龛数据（需更新桥接脚本至 v${BRIDGE_RECOMMENDED_VERSION}，刷新游戏页后重新点插件导入）`;
         } else {
             const raw = calculateGuildShrineScore(playerData.guildCombatBuffLevels, {
                 guildScoreData: resolvedGuildData,

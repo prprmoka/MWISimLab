@@ -267,7 +267,7 @@ test("bridge v2.0 captures self, party, teammates, shrines, battle consumables a
 
     // Simulator side reads payload
     const sim = loadBridgeSandbox({ hostname: "127.0.0.1", gmStore });
-    assert.equal(sim.sandbox.window.__MWI_SIM_BRIDGE__.version, "2.1.5");
+    assert.equal(sim.sandbox.window.__MWI_SIM_BRIDGE__.version, "2.1.6");
     assert.ok(sim.dispatched.includes("mwi-sim-bridge-ready"));
     const payload = sim.sandbox.window.__MWI_SIM_BRIDGE__.getPayload();
 
@@ -411,7 +411,7 @@ test("bridge v2.1.1 responds over document CustomEvent channel when unsafeWindow
     sandbox.globalThis = sandbox;
     vm.runInContext(scriptSource, vm.createContext(sandbox));
 
-    assert.equal(sharedDocument.documentElement.getAttribute("data-mwi-sim-bridge-version"), "2.1.5");
+    assert.equal(sharedDocument.documentElement.getAttribute("data-mwi-sim-bridge-version"), "2.1.6");
 
     const response = await new Promise((resolve) => {
         const handler = (e) => {
@@ -429,7 +429,7 @@ test("bridge v2.1.1 responds over document CustomEvent channel when unsafeWindow
     assert.equal(response.payload.playerIDs[0], "EventHero");
 });
 
-test("bridge v2.1.2 captures only dungeon token entries from init_client_data.shopItemDetailMap", () => {
+test("bridge v2.1.6 captures dungeon token shop and guild score data from init_client_data and game localStorageUtil cache", () => {
     const gmStore = new Map();
     const game = loadBridgeSandbox({ hostname: "www.milkywayidle.com", gmStore });
     const pushFrame = (obj) => {
@@ -474,6 +474,43 @@ test("bridge v2.1.2 captures only dungeon token entries from init_client_data.sh
     assert.equal(payload.guildScoreData.guildCreditConversions.length, 1);
     assert.equal(payload.guildScoreData.creditSources.length, 1);
     assert.equal(payload.guildScoreData.creditSources[0].itemHrid, "/items/milk");
+
+    // Also verify cached localStorageUtil.getInitClientData() path (no WS init_client_data frame).
+    const cacheGmStore = new Map();
+    const cacheEnv = {
+        location: { hostname: "www.milkywayidle.com" },
+        console, Date, Map, Set, WeakSet, Object, Array, String, Number, Boolean, JSON,
+        CustomEvent: class CustomEvent { constructor(t) { this.type = t; } },
+        MessageEvent: class MessageEvent {},
+        document: { readyState: "complete", getElementById: () => null, addEventListener: () => {} },
+        window: { addEventListener: () => {}, dispatchEvent: () => {} },
+        unsafeWindow: {
+            localStorageUtil: {
+                getInitClientData: () => ({
+                    shopItemDetailMap: {
+                        "/shop_items/orions_star": { itemHrid: "/items/orions_star", costs: [{ itemHrid: "/items/constellation_token", count: 3000 }] },
+                    },
+                    guildBuffDetailMap: {
+                        "/guild_buffs/force_combat": { isCombat: true, levelCosts: { "1": { guildTokenCost: 10, creditCosts: [] } } },
+                    },
+                    itemDetailMap: {
+                        "/items/guild_token": { guildCreditConversions: [{ creditItemHrid: "/items/gc", guildTokenCount: 1, creditCount: 1 }] },
+                        "/items/milk": { guildCreditConversions: [{ creditItemHrid: "/items/gc", itemCount: 10, creditCount: 1 }] },
+                    },
+                }),
+            },
+        },
+        GM_getValue: (k, d = null) => (cacheGmStore.has(k) ? cacheGmStore.get(k) : d),
+        GM_setValue: (k, v) => cacheGmStore.set(k, v),
+        setTimeout: () => 1, clearTimeout: () => {},
+    };
+    cacheEnv.globalThis = cacheEnv;
+    vm.runInContext(fs.readFileSync("userscripts/mwi-sim-bridge.user.js", "utf8"), vm.createContext(cacheEnv));
+    const savedShop = JSON.parse(cacheGmStore.get("mwi_sim_bridge_shop_items_v1"));
+    const savedGuild = JSON.parse(cacheGmStore.get("mwi_sim_bridge_guild_score_v1"));
+    assert.ok(savedShop["/shop_items/orions_star"]);
+    assert.equal(savedGuild.combatGuildBuffs[0].guildBuffHrid, "/guild_buffs/force_combat");
+    assert.equal(savedGuild.creditSources[0].itemHrid, "/items/milk");
 });
 
 test("simulationWorkerPool manual worker helpers clamp properly and default to min(4, max)", () => {

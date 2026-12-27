@@ -37,7 +37,7 @@ D:\code\DSH\game\shykai-wasm-sim\
 │   ├── triggerSearch*.js             # Trigger 搜索核心与 Worker
 │   └── talismanOptimizer.js          # 符石模拟弹窗 UI 与计算
 ├── userscripts/
-│   └── mwi-sim-bridge.user.js        # 配套桥接油猴脚本（当前 v2.1.2）
+│   └── mwi-sim-bridge.user.js        # 配套桥接油猴脚本（当前 v2.1.6）
 ├── prototype/
 │   └── workbench-prototype.html      # 独立交互原型（不接入正式模拟器）
 ├── docs/

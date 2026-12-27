@@ -2,7 +2,7 @@
 // @name         MWI Combat Simulator Bridge (c1 Enhanced)
 // @name:zh-CN   MWI 战斗模拟器桥接脚本 (c1 增强版)
 // @namespace    https://github.com/c12597259/MWICombatSimulatorTest
-// @version      2.1.5
+// @version      2.1.6
 // @description  Lightweight zero-lag read-only bridge that captures MWI character, party, teammate profiles, talismans, and combat shrines via filtered WebSocket hooks (compatible with MWITools cache).
 // @description:zh-CN 轻量零卡顿只读桥接脚本：通过消息类型预过滤监听 WebSocket，捕获自身/队伍/队友资料/符石/战斗神龛（并兼容 MWITools 缓存），供本战斗模拟器一键导入。
 // @match        https://www.milkywayidle.com/*
@@ -164,12 +164,22 @@
 
     function extractMessageType(raw) {
         if (typeof raw !== "string" || raw.length < 12) return null;
-        const head = raw.slice(0, 400);
+        const head = raw.slice(0, 160);
         const typeIdx = head.indexOf('"type"');
-        if (typeIdx < 0) return null;
-        const m = head.slice(typeIdx + 6, typeIdx + 50).match(/^\s*:\s*"([a-z_]+)"/);
-        if (!m) return null;
-        return CAPTURE_TYPE_SET.has(m[1]) ? m[1] : null;
+        if (typeIdx >= 0) {
+            const m = head.slice(typeIdx + 6, typeIdx + 50).match(/^\s*:\s*"([a-z_]+)"/);
+            if (m) return CAPTURE_TYPE_SET.has(m[1]) ? m[1] : null;
+        }
+        // Huge init_client_data frames can place "type" after large detail maps.
+        if (raw.length > 50000) {
+            if (raw.includes('"type":"init_client_data"') || raw.includes('"type": "init_client_data"')) {
+                return "init_client_data";
+            }
+            if (raw.includes('"type":"init_character_data"') || raw.includes('"type": "init_character_data"')) {
+                return "init_character_data";
+            }
+        }
+        return null;
     }
 
     function normalizeGuildBuffLevels(source) {
@@ -439,6 +449,103 @@
 
     let lastBattleSig = "";
 
+    function saveClientDataSlices(msg) {
+        if (!msg || typeof msg !== "object") return false;
+        let savedAny = false;
+        if (msg.shopItemDetailMap && typeof msg.shopItemDetailMap === "object") {
+            const filtered = {};
+            for (const [key, item] of Object.entries(msg.shopItemDetailMap)) {
+                const costs = Array.isArray(item?.costs) ? item.costs : [];
+                if (item?.itemHrid && costs.some((c) => DUNGEON_TOKEN_SET.has(c?.itemHrid))) {
+                    filtered[key] = {
+                        itemHrid: item.itemHrid,
+                        costs: costs.map((c) => ({ itemHrid: c.itemHrid, count: Number(c.count) || 0 })),
+                    };
+                }
+            }
+            if (Object.keys(filtered).length > 0) {
+                writeJson(KEYS.SHOP_ITEMS, filtered);
+                savedAny = true;
+            }
+        }
+        const guildBuffMap = msg.guildBuffDetailMap;
+        const guildTokenConversions = msg.itemDetailMap?.["/items/guild_token"]?.guildCreditConversions;
+        if (guildBuffMap && typeof guildBuffMap === "object" && Array.isArray(guildTokenConversions) && guildTokenConversions.length > 0) {
+            const combatGuildBuffs = [];
+            for (const [key, detail] of Object.entries(guildBuffMap)) {
+                if (detail?.isCombat === true && detail?.levelCosts) {
+                    combatGuildBuffs.push({
+                        guildBuffHrid: detail.guildBuffHrid ?? detail.hrid ?? key,
+                        shrineHrid: detail.shrineHrid ?? "",
+                        isCombat: true,
+                        levelCosts: detail.levelCosts,
+                    });
+                }
+            }
+            if (combatGuildBuffs.length > 0) {
+                const creditSources = [];
+                for (const [hrid, itemDetail] of Object.entries(msg.itemDetailMap || {})) {
+                    if (hrid === "/items/guild_token") continue;
+                    const convs = itemDetail?.guildCreditConversions;
+                    if (Array.isArray(convs) && convs.length > 0) {
+                        creditSources.push({
+                            itemHrid: itemDetail.hrid || hrid,
+                            guildCreditConversions: convs.map((c) => ({
+                                creditItemHrid: c.creditItemHrid,
+                                itemCount: Number(c.itemCount) || 0,
+                                creditCount: Number(c.creditCount) || 0,
+                            })),
+                        });
+                    }
+                }
+                writeJson(KEYS.GUILD_SCORE, {
+                    combatGuildBuffs,
+                    guildCreditConversions: guildTokenConversions.map((c) => ({
+                        creditItemHrid: c.creditItemHrid,
+                        guildTokenCount: Number(c.guildTokenCount ?? c.itemCount) || 0,
+                        creditCount: Number(c.creditCount) || 0,
+                    })),
+                    creditSources,
+                });
+                savedAny = true;
+            }
+        }
+        return savedAny;
+    }
+
+    function tryCaptureClientDataFromGameCache() {
+        const pageWin = typeof unsafeWindow !== "undefined" ? unsafeWindow : window;
+        try {
+            const official = pageWin?.localStorageUtil?.getInitClientData?.();
+            if (official && typeof official === "object" && saveClientDataSlices(official)) {
+                return true;
+            }
+        } catch {
+            // ignore if game helper not ready yet
+        }
+        try {
+            const raw = typeof localStorage !== "undefined" ? localStorage.getItem("initClientData") : null;
+            if (raw) {
+                let parsed = null;
+                try {
+                    parsed = JSON.parse(raw);
+                } catch {
+                    const lz = pageWin?.LZString || (typeof LZString !== "undefined" ? LZString : null);
+                    if (lz && typeof lz.decompressFromUTF16 === "function") {
+                        const text = lz.decompressFromUTF16(raw);
+                        if (text) parsed = JSON.parse(text);
+                    }
+                }
+                if (parsed && typeof parsed === "object" && saveClientDataSlices(parsed)) {
+                    return true;
+                }
+            }
+        } catch {
+            // ignore parse/storage errors
+        }
+        return false;
+    }
+
     function handleGameMessage(raw, msgType) {
         let msg;
         try {
@@ -449,69 +556,7 @@
         if (!msg || msg.type !== msgType) return;
 
         if (msgType === "init_client_data") {
-            if (msg.shopItemDetailMap && typeof msg.shopItemDetailMap === "object") {
-                const filtered = {};
-                for (const [key, item] of Object.entries(msg.shopItemDetailMap)) {
-                    const costs = Array.isArray(item?.costs) ? item.costs : [];
-                    if (item?.itemHrid && costs.some((c) => DUNGEON_TOKEN_SET.has(c?.itemHrid))) {
-                        filtered[key] = {
-                            itemHrid: item.itemHrid,
-                            costs: costs.map((c) => ({ itemHrid: c.itemHrid, count: Number(c.count) || 0 })),
-                        };
-                    }
-                }
-                if (Object.keys(filtered).length > 0) {
-                    writeJson(KEYS.SHOP_ITEMS, filtered);
-                }
-            }
-            const guildBuffMap = msg.guildBuffDetailMap;
-            const guildTokenConversions = msg.itemDetailMap?.["/items/guild_token"]?.guildCreditConversions;
-            if (guildBuffMap && typeof guildBuffMap === "object" && Array.isArray(guildTokenConversions) && guildTokenConversions.length > 0) {
-                const combatGuildBuffs = [];
-                for (const [key, detail] of Object.entries(guildBuffMap)) {
-                    if (detail?.isCombat === true && detail?.levelCosts) {
-                        combatGuildBuffs.push({
-                            guildBuffHrid: detail.guildBuffHrid ?? detail.hrid ?? key,
-                            shrineHrid: detail.shrineHrid ?? "",
-                            isCombat: true,
-                            levelCosts: detail.levelCosts,
-                        });
-                    }
-                }
-                if (combatGuildBuffs.length > 0) {
-                    const creditSources = [];
-                    for (const [hrid, itemDetail] of Object.entries(msg.itemDetailMap || {})) {
-                        if (hrid === "/items/guild_token") continue;
-                        const convs = itemDetail?.guildCreditConversions;
-                        if (Array.isArray(convs) && convs.length > 0) {
-                            creditSources.push({
-                                itemHrid: itemDetail.hrid || hrid,
-                                guildCreditConversions: convs.map((c) => ({
-                                    creditItemHrid: c.creditItemHrid,
-                                    itemCount: Number(c.itemCount) || 0,
-                                    creditCount: Number(c.creditCount) || 0,
-                                })),
-                            });
-                        }
-                    }
-                    try {
-                        GM_setValue(
-                            KEYS.GUILD_SCORE,
-                            JSON.stringify({
-                                combatGuildBuffs,
-                                guildCreditConversions: guildTokenConversions.map((c) => ({
-                                    creditItemHrid: c.creditItemHrid,
-                                    guildTokenCount: Number(c.guildTokenCount ?? c.itemCount) || 0,
-                                    creditCount: Number(c.creditCount) || 0,
-                                })),
-                                creditSources,
-                            })
-                        );
-                    } catch (err) {
-                        console.warn("[MWI Sim Bridge] failed to save guildScoreData:", err);
-                    }
-                }
-            }
+            saveClientDataSlices(msg);
             return;
         }
 
@@ -705,6 +750,19 @@
 
     if (isGameHost) {
         installWebSocketHook();
+        // MWI caches initClientData in localStorage/localStorageUtil and does not resend it on normal refreshes.
+        let attempts = 0;
+        const pollClientData = () => {
+            if (tryCaptureClientDataFromGameCache()) return;
+            if (++attempts < 10) setTimeout(pollClientData, 1000);
+        };
+        if (!tryCaptureClientDataFromGameCache()) {
+            if (document.readyState === "loading") {
+                document.addEventListener("DOMContentLoaded", pollClientData, { once: true });
+            } else {
+                setTimeout(pollClientData, 500);
+            }
+        }
         return;
     }
 
@@ -994,7 +1052,7 @@
         };
     }
 
-    const BRIDGE_VERSION = "2.1.5";
+    const BRIDGE_VERSION = "2.1.6";
     const BRIDGE_EVENTS = {
         READY: "mwi-sim-bridge-ready",
         PING: "mwi-sim-bridge-ping",

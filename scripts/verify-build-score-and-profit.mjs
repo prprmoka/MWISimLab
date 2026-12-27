@@ -175,7 +175,7 @@ const derivedGuildData = {
 };
 const derivedFv = (hrid) => (hrid === "/items/milk" ? 100 : hrid === "/items/cheese" ? 1000 : 0);
 // creditValue = min(100*100/1=10000, 1000*5/1=5000) = 5000; tokenValue = 5000*2/1 = 10000
-// lv1: 100*10000 = 1_000_000; lv2: 200*10000 = 2_000_000 (creditCosts ignored only when creditItemHrid matches untradable)
+// lv1: 100*10000 + 5*5000 = 1_025_000; lv2: 200*10000 + 10*5000 = 2_050_000; total = 3_075_000
 const derivedNoCreditCost = {
     ...derivedGuildData,
     combatGuildBuffs: [{
