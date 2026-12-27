@@ -267,7 +267,7 @@ test("bridge v2.0 captures self, party, teammates, shrines, battle consumables a
 
     // Simulator side reads payload
     const sim = loadBridgeSandbox({ hostname: "127.0.0.1", gmStore });
-    assert.equal(sim.sandbox.window.__MWI_SIM_BRIDGE__.version, "2.1.4");
+    assert.equal(sim.sandbox.window.__MWI_SIM_BRIDGE__.version, "2.1.5");
     assert.ok(sim.dispatched.includes("mwi-sim-bridge-ready"));
     const payload = sim.sandbox.window.__MWI_SIM_BRIDGE__.getPayload();
 
@@ -411,7 +411,7 @@ test("bridge v2.1.1 responds over document CustomEvent channel when unsafeWindow
     sandbox.globalThis = sandbox;
     vm.runInContext(scriptSource, vm.createContext(sandbox));
 
-    assert.equal(sharedDocument.documentElement.getAttribute("data-mwi-sim-bridge-version"), "2.1.4");
+    assert.equal(sharedDocument.documentElement.getAttribute("data-mwi-sim-bridge-version"), "2.1.5");
 
     const response = await new Promise((resolve) => {
         const handler = (e) => {

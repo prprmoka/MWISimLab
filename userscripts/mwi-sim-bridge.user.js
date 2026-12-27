@@ -2,7 +2,7 @@
 // @name         MWI Combat Simulator Bridge (c1 Enhanced)
 // @name:zh-CN   MWI 战斗模拟器桥接脚本 (c1 增强版)
 // @namespace    https://github.com/c12597259/MWICombatSimulatorTest
-// @version      2.1.4
+// @version      2.1.5
 // @description  Lightweight zero-lag read-only bridge that captures MWI character, party, teammate profiles, talismans, and combat shrines via filtered WebSocket hooks (compatible with MWITools cache).
 // @description:zh-CN 轻量零卡顿只读桥接脚本：通过消息类型预过滤监听 WebSocket，捕获自身/队伍/队友资料/符石/战斗神龛（并兼容 MWITools 缓存），供本战斗模拟器一键导入。
 // @match        https://www.milkywayidle.com/*
@@ -164,7 +164,7 @@
 
     function extractMessageType(raw) {
         if (typeof raw !== "string" || raw.length < 12) return null;
-        const head = raw.slice(0, 160);
+        const head = raw.slice(0, 400);
         const typeIdx = head.indexOf('"type"');
         if (typeIdx < 0) return null;
         const m = head.slice(typeIdx + 6, typeIdx + 50).match(/^\s*:\s*"([a-z_]+)"/);
@@ -468,11 +468,11 @@
             const guildTokenConversions = msg.itemDetailMap?.["/items/guild_token"]?.guildCreditConversions;
             if (guildBuffMap && typeof guildBuffMap === "object" && Array.isArray(guildTokenConversions) && guildTokenConversions.length > 0) {
                 const combatGuildBuffs = [];
-                for (const detail of Object.values(guildBuffMap)) {
+                for (const [key, detail] of Object.entries(guildBuffMap)) {
                     if (detail?.isCombat === true && detail?.levelCosts) {
                         combatGuildBuffs.push({
-                            guildBuffHrid: detail.guildBuffHrid ?? detail.hrid,
-                            shrineHrid: detail.shrineHrid,
+                            guildBuffHrid: detail.guildBuffHrid ?? detail.hrid ?? key,
+                            shrineHrid: detail.shrineHrid ?? "",
                             isCombat: true,
                             levelCosts: detail.levelCosts,
                         });
@@ -494,15 +494,22 @@
                             });
                         }
                     }
-                    writeJson(KEYS.GUILD_SCORE, {
-                        combatGuildBuffs,
-                        guildCreditConversions: guildTokenConversions.map((c) => ({
-                            creditItemHrid: c.creditItemHrid,
-                            guildTokenCount: Number(c.guildTokenCount ?? c.itemCount) || 0,
-                            creditCount: Number(c.creditCount) || 0,
-                        })),
-                        creditSources,
-                    });
+                    try {
+                        GM_setValue(
+                            KEYS.GUILD_SCORE,
+                            JSON.stringify({
+                                combatGuildBuffs,
+                                guildCreditConversions: guildTokenConversions.map((c) => ({
+                                    creditItemHrid: c.creditItemHrid,
+                                    guildTokenCount: Number(c.guildTokenCount ?? c.itemCount) || 0,
+                                    creditCount: Number(c.creditCount) || 0,
+                                })),
+                                creditSources,
+                            })
+                        );
+                    } catch (err) {
+                        console.warn("[MWI Sim Bridge] failed to save guildScoreData:", err);
+                    }
                 }
             }
             return;
@@ -987,7 +994,7 @@
         };
     }
 
-    const BRIDGE_VERSION = "2.1.4";
+    const BRIDGE_VERSION = "2.1.5";
     const BRIDGE_EVENTS = {
         READY: "mwi-sim-bridge-ready",
         PING: "mwi-sim-bridge-ping",

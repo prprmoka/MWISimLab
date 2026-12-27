@@ -60,6 +60,9 @@ export function createBuildScoreView({
                 badge.className = "player-score-badge";
                 badge.contentEditable = "false";
                 badge.textContent = formatScoreValue(score.total);
+                const shrineText = formatScoreValue(score.shrine);
+                const reasonText = score.shrine === null && score.shrineReason ? `（${score.shrineReason}）` : "";
+                badge.title = `房屋 ${formatScoreValue(score.house)} | 技能 ${formatScoreValue(score.ability)} | 装备 ${formatScoreValue(score.equipment)} | 战斗神龛 ${shrineText}${reasonText}`;
                 tabEl.replaceChildren(nameSpan, badge);
             } else {
                 tabEl.replaceChildren(nameSpan);
@@ -84,7 +87,10 @@ export function createBuildScoreView({
         if (bannerHouseEl) bannerHouseEl.textContent = formatScoreValue(score.house);
         if (bannerAbilityEl) bannerAbilityEl.textContent = formatScoreValue(score.ability);
         if (bannerEquipEl) bannerEquipEl.textContent = formatScoreValue(score.equipment);
-        if (bannerShrineEl) bannerShrineEl.textContent = formatScoreValue(score.shrine);
+        if (bannerShrineEl) {
+            bannerShrineEl.textContent = formatScoreValue(score.shrine);
+            bannerShrineEl.title = score.shrine === null && score.shrineReason ? score.shrineReason : "";
+        }
     }
 
     function applyScoreData(slot, parsed) {

@@ -609,16 +609,24 @@ export function calculatePlayerBuildScore(playerData, {
     const equipment = equipmentHidden ? 0 : calculateEquipmentScore(playerData.player?.equipment, fairValueFn);
 
     let shrine = null;
+    let shrineReason = "";
     if (typeof guildShrineScoreFn === "function") {
         const raw = guildShrineScoreFn(playerData.guildCombatBuffLevels);
         shrine = Number.isFinite(raw) ? raw / SCORE_UNIT : null;
     } else {
         const resolvedGuildData = guildScoreData !== undefined ? guildScoreData : loadCachedGuildScoreData();
-        const raw = calculateGuildShrineScore(playerData.guildCombatBuffLevels, {
-            guildScoreData: resolvedGuildData,
-            fairValueFn,
-        });
-        shrine = Number.isFinite(raw) ? raw / SCORE_UNIT : null;
+        if (!resolvedGuildData) {
+            shrineReason = "未同步神龛数据（需更新桥接脚本至 v2.1.5，刷新游戏页后重新点插件导入）";
+        } else {
+            const raw = calculateGuildShrineScore(playerData.guildCombatBuffLevels, {
+                guildScoreData: resolvedGuildData,
+                fairValueFn,
+            });
+            shrine = Number.isFinite(raw) ? raw / SCORE_UNIT : null;
+            if (shrine === null) {
+                shrineReason = "缺少公会信用折算市场价或神龛等级数据";
+            }
+        }
     }
 
     const total = house + ability + equipment + (Number.isFinite(shrine) ? shrine : 0);
@@ -629,6 +637,7 @@ export function calculatePlayerBuildScore(playerData, {
         ability,
         equipment,
         shrine,
+        shrineReason,
     };
 }
 
