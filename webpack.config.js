@@ -24,6 +24,8 @@ module.exports = (env, argv = {}) => ({
       type: 'json', use: path.resolve(__dirname, 'scripts/trigger-defaults-loader.cjs') },
     { test: /(?:actionDetail|combatMonsterDetail)Map\.json$/, issuer: /[\\/]triggerOptimizerCore\.js$/,
       type: 'json', use: path.resolve(__dirname, 'scripts/trigger-search-data-loader.cjs') },
+    { test: /(?:item|action)DetailMap\.json$/,
+      type: 'json', use: path.resolve(__dirname, 'scripts/frontend-data-slim-loader.cjs') },
     { test: /\.wasm$/, type: 'asset/resource' },
     { resourceQuery: /asset/, type: 'asset/resource' },
   ] }] },

@@ -8,14 +8,25 @@ export const manifest = manifestJson;
 const sha256 = async bytes => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)),
     value => value.toString(16).padStart(2, '0')).join('');
 
+const VERIFIED_HASH_HEADER = 'X-MWI-Verified-SHA256';
+
 async function loadVerifiedAsset(url, expectedHash) {
     let cache;
     try {
         cache = await caches.open('mwi-combat-wasm-assets-v1');
         const cached = await cache.match(url);
         if (cached) {
+            // Fast path: skip re-hashing multi-MB immutable assets already verified on write.
+            if (cached.headers.get(VERIFIED_HASH_HEADER) === expectedHash) {
+                return cached.arrayBuffer();
+            }
             const bytes = await cached.arrayBuffer();
-            if (await sha256(bytes) === expectedHash) return bytes;
+            if (await sha256(bytes) === expectedHash) {
+                try {
+                    await cache.put(url, new Response(bytes, { headers: { [VERIFIED_HASH_HEADER]: expectedHash } }));
+                } catch { /* Quota errors affect caching only. */ }
+                return bytes;
+            }
             await cache.delete(url);
         }
     } catch { /* Storage denial must not prevent online calculation. */ }
@@ -24,7 +35,7 @@ async function loadVerifiedAsset(url, expectedHash) {
     const bytes = await response.arrayBuffer();
     if (await sha256(bytes) !== expectedHash) throw new Error('Combat engine asset version mismatch');
     try {
-        await cache?.put(url, new Response(bytes));
+        await cache?.put(url, new Response(bytes, { headers: { [VERIFIED_HASH_HEADER]: expectedHash } }));
         const keys = await cache?.keys() || [];
         // Keep at most four pairs of immutable assets, including the current pair.
         for (const key of keys.slice(0, Math.max(0, keys.length - 8))) await cache.delete(key);

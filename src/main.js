@@ -185,6 +185,37 @@ const ONE_SECOND = 1e9;
 const ONE_HOUR = 60 * 60 * ONE_SECOND;
 
 const createRustWorker = () => new Worker(new URL("rust-worker.js", window.location.href));
+const idleRustWorkers = [];
+
+function acquireWarmRustWorker() {
+    return idleRustWorkers.pop() || createRustWorker();
+}
+
+function releaseWarmRustWorkers(list) {
+    const maxKeep = getSavedWorkerCount(navigator.hardwareConcurrency);
+    while (list.length > 0) {
+        const pw = list.pop();
+        pw.onmessage = null;
+        pw.onerror = null;
+        pw.onmessageerror = null;
+        if (idleRustWorkers.length < maxKeep) {
+            idleRustWorkers.push(pw);
+        } else {
+            try { pw.terminate(); } catch { /* ignore */ }
+        }
+    }
+}
+
+function terminateIdleRustWorkers(keepCount = 0) {
+    while (idleRustWorkers.length > keepCount) {
+        const pw = idleRustWorkers.pop();
+        try { pw.terminate(); } catch { /* ignore */ }
+    }
+}
+
+window.addEventListener("mwi-worker-count-changed", () => {
+    terminateIdleRustWorkers(getSavedWorkerCount(navigator.hardwareConcurrency));
+});
 
 let buttonStartSimulation = document.getElementById("buttonStartSimulation");
 let buttonStopSimulation = document.getElementById("buttonStopSimulation");
@@ -1694,6 +1725,7 @@ function clearCombatProfileResults() {
     renderWipeEvents({ wipeEvents: [] });
     resetDamageDetails(); destroyChart("hpChart"); destroyChart("mpChart");
     cancelPendingProgressBar();
+    terminateIdleRustWorkers(0);
     progressbar.style.width = "0%"; progressbar.textContent = "";
 }
 
@@ -7285,6 +7317,7 @@ function initSimulationControls() {
             worker.terminate();
         }
         worker = null;
+        terminateIdleRustWorkers(0);
         multiWorker?.terminate();
         multiWorker = null;
         for (const task of uploadWorkers) task.terminate();
@@ -7498,7 +7531,8 @@ function startSimulation(selectedPlayers) {
                         reportProgress();
                         if (completed === runs) {
                             settled = true;
-                            cleanupPool();
+                            releaseWarmRustWorkers(poolWorkers);
+                            activeMultiRunCancel = null;
                             const merged = mergeSimResults(results, {
                                 runs,
                                 useFixedSeed,
@@ -7560,7 +7594,7 @@ function startSimulation(selectedPlayers) {
             reportProgress();
             try {
                 for (let w = 0; w < concurrency && !settled && !cancelled; w++) {
-                    const pw = createRustWorker();
+                    const pw = acquireWarmRustWorker();
                     poolWorkers.push(pw);
                     assignTask(pw);
                 }
