@@ -16,7 +16,8 @@
   - `994c866` — `feat(c1-base): checkpoint MWITools bridge, build score, profit, multi-run, talisman & trigger optimizer UI`
   - `bbf6547` — `c1/main` upstream parity base (`Add player weapon icons to death rows and combat skill icons to XP per hour`)
 - **Remotes**:
-  - Only upstream `c1` (`https://github.com/c12597259/MWICombatSimulatorTest.git`) is configured. There is **no `origin` remote**. Never push to `c1`.
+  - `origin`: `https://github.com/prprmoka/MWISimLab.git` (active fork & GitHub Pages target).
+  - Upstream `c1`: `https://github.com/c12597259/MWICombatSimulatorTest.git` — **never push to `c1`**.
 - **Untracked / Ignored Local Paths (NEVER stage or commit)**:
   - Ignored via `.gitignore`: `.bench/`, `.wasm-build/`, `rust/target/`, `release/`, `node_modules/`, `.aoci/`, `aoci.txt`, `aoci.*.txt`, `.codegraph/`
   - Untracked local dirs/files (leave untouched): `.workbuddy/`, `Test/`, `native/combat-native/target/`, `native/combat-native/target-v2/`, `native/rust/`, `启动本地模拟器.bat`
@@ -26,9 +27,9 @@
 
 ## 2. Hard Invariants (Must Never Break)
 
-1. **`rust/` parity with `c1/main`**:
-   - `git diff c1/main -- rust/` **must remain 100% empty**.
-   - Same-seed parity (`seed = 2026`, `constellation_temple T0`, `240h` no scrolls: `avgMin = 44.8878`, `completed = 320`, `EPH = 66.85`; `24h` all scrolls: `avgMin = 41.4195`, `EPH = 72.625`; `dragon_planet T0` `240h`: `EPH = 105.179167`) is bit-exact across current WASM, `c1/main` input format, and 12T v2 native (`full` & `lite`).
+1. **`rust/` combat parity invariant**:
+   - Approved P0/P1/P2/P3 Rust & Native optimizations are now merged on `feat/trigger-opt-fast` (`git diff c1/main -- rust/` is no longer empty).
+   - Every further change under `rust/` or `native/` must preserve bit-exact field-by-field parity against the previous verified baseline (e.g., `R0`/`R3` across `S1~S5/S7` Lite & Full) and pass `cargo test --locked --offline --manifest-path rust/Cargo.toml`.
 2. **Manual / Import-Only Market Price Fetching**:
    - Never call `fetchPrices()` on page startup, during simulations, during JIGS runs, or when saving/loading saved loadouts.
    - Startup only calls `hydrateCachedPrices()`.
