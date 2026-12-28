@@ -41,7 +41,10 @@ Push-Location .bench/combat-ablation/p012-01/src/R3; node --test tests/simulatio
    - **全部 `OVERALL=PASS`（64/64，`0` 失败）**（仅规范化对象键顺序、进程元数据与 `wipeEvents[].timestamp`）。
    - 偏差记录：首轮 `verify` 中 `K-` 因本实验补丁漏恢复 `if ready_at > self.time { continue; }` 而失败（其余 8 组全过）；修复 `bench/combat-ablation/patches.mjs` 并重编 `K-.exe`（`f3287d98af1e`）后全量重跑 `verify` 通过。
 3. **R3 前端 Worker 与路由 Node 单测**：**13/13 通过**（`170ms`）。
-4. **未执行缺口（环境限制）**：本机未安装 Playwright 与标准路径下的 Edge 可执行文件（`node_modules/playwright` 不存在），因此 §6 的无头浏览器端到端脚本（`test-frontend-browser.cjs` / `test-labyrinth-browser.cjs`）与 F0～F3 传输/首屏指标**未执行**；纯 WASM `advance(10000)` 驱动对照亦未单列执行。
+4. **未执行缺口与脚本偏差（透明披露）**：
+   - 本机未安装 Playwright 与标准路径下的 Edge 可执行文件（`node_modules/playwright` 不存在），故 §6 的无头浏览器端到端脚本（`test-frontend-browser.cjs` / `test-labyrinth-browser.cjs`）与 F0～F3 首屏传输指标**未执行**；纯 WASM `advance(10000)` 驱动对照**未执行**。
+   - 未单独构建探针版生成 `diagnostics.json`（事件数/RNG 调用滚动摘要、`K` 跳过率、`G` 命中率等）；未采集进程峰值工作集（`peakWorkingSet`）与 CPU 时间；未执行 `S6` 双 session `A/B/A/B` vs `A/A/B/B` 切图序列与 `37` 任务尾波；`verify` 未单列同图换难度与连续开关 session；`measure` 未对计时批次额外再跑逐字段比对。
+   - 已在 `p012-01` 后的代码审查中修复 `bench/combat-ablation/run.mjs` 的 3 处小问题（`makeBatchTasks` 种子槽位现改为 `+ slot`，说明：`p012-01` 实跑时为 `+ si` 即同批 12 向量共用 3 个 CRN 种子且跨组完全一致；`runCargoTests` 现累加全部 `passed` 计数，报告中 `51/52/54/55` 取自实际 stdout；二进制名跨平台判断）以及 `bridge-adapter.mjs` 中 `sha256File` 去重。
 
 ---
 
@@ -101,8 +104,8 @@ Push-Location .bench/combat-ablation/p012-01/src/R3; node --test tests/simulatio
 4. **普通模拟（Full）与跨场景是否退化？**
    - **完全没有退化，反而显著变快**：`S5`（24h Full）提升 **`+9.27%`**（`6/0/0`，CI `[+3.46%, +15.41%]`）；`S2`、`S3`、`S4`、`1T`、`6T` 全部 **`n/0/0` 全胜**。
 5. **推荐保留哪组？**
-   - **整套 `R3`（`aabfe40`，P0+P1+P2）完全达到合并门槛：64/64 逐字段零误差、55/55 `cargo test` 全过、13/13 Node Worker 测试全过、主场景 `+12.18%`、6 分钟流 `+14.32%`、零场景退化。**
-   - 按用户要求将 `aabfe40` 合入本地分支并提交本实验报告（**暂不 push**）；若后续追求极简维护，可另开新消融专门复测 `KG-` 与 `T/Z/Q` 组合。
+   - **整套 `R3`（`aabfe40`，P0+P1+P2）在已执行的 Native 正确性与吞吐主检验上达到合并门槛：64/64 逐字段零误差、55/55 `cargo test` 全过、13/13 Node Worker 测试全过、主场景 `+12.18%`、6 分钟流 `+14.32%`、已测场景零退化。**（注意：浏览器 E2E、纯 WASM `advance(10000)`、峰值工作集与探针诊断项按 §2.4 披露为未执行。）
+   - 按用户额外明确指令（“如果有效就 commit 到本地，暂时不 push”）将 `aabfe40` 合入本地分支并提交实验回执（注：本点超出原施工单“不合并”默认值，系遵照用户当轮授权）；若后续追求极简维护，可另开新消融专门复测 `KG-` 与 `T/Z/Q` 组合。
 
 ---
 

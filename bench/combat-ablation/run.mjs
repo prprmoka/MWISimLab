@@ -169,7 +169,7 @@ function makeBatchTasks(scId, vectors, hours, mode, repIdx, batchIdx, mult = 1) 
         for (let vi = 0; vi < vectors.length; vi++) {
             for (let si = 0; si < 3; si++) {
                 const slot = m * 36 + vi * 3 + si;
-                const seed = 410000000 + scNum * 1000000 + repIdx * 10000 + (batchIdx + m) * 100 + si;
+                const seed = 410000000 + scNum * 1000000 + repIdx * 10000 + (batchIdx + m) * 100 + slot;
                 tasks.push({
                     candidateId: `${scId}_r${repIdx}_b${batchIdx}_s${slot}`,
                     seed: seed >>> 0,
@@ -212,7 +212,8 @@ function buildNativeRelease(srcDir, targetDir, outExe) {
     if (res.status !== 0) {
         throw new Error(`cargo build failed for ${srcDir}:\n${res.stderr}`);
     }
-    const built = path.join(targetDir, "release", "mwi-combat-native.exe");
+    const exeName = process.platform === "win32" ? "mwi-combat-native.exe" : "mwi-combat-native";
+    const built = path.join(targetDir, "release", exeName);
     fs.copyFileSync(built, outExe);
     return { buildSec, exeSha256: sha256File(outExe) };
 }
@@ -228,8 +229,9 @@ function runCargoTests(srcDir, targetDir) {
     if (res.status !== 0) {
         throw new Error(`cargo test failed for ${srcDir}:\n${res.stdout}\n${res.stderr}`);
     }
-    const m = res.stdout.match(/test result: ok\. (\d+) passed/);
-    return { ok: true, summary: (res.stdout.match(/test result:.*$/gm) || []).join(" | "), passedCount: m ? Number(m[1]) : null };
+    const matches = [...res.stdout.matchAll(/test result: ok\. (\d+) passed/g)];
+    const passedCount = matches.reduce((sum, m) => sum + Number(m[1]), 0);
+    return { ok: true, summary: (res.stdout.match(/test result:.*$/gm) || []).join(" | "), passedCount };
 }
 
 // =========================================================================

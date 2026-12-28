@@ -3,15 +3,13 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import crypto from "node:crypto";
 import { createRequire } from "node:module";
+import { sha256File } from "./patches.mjs";
+
+export { sha256File };
 
 const require = createRequire(import.meta.url);
 const { NativeBridge } = require("../../scripts/native-bridge.cjs");
-
-export function sha256File(filePath) {
-    return crypto.createHash("sha256").update(fs.readFileSync(filePath)).digest("hex");
-}
 
 export class PinnedNativeBridge extends NativeBridge {
     constructor({ root, exePath, expectedSha256, threads }) {
