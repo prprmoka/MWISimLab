@@ -1315,17 +1315,34 @@ export function initJigsOptimizer({
         return isGood ? "jigs-pos" : "jigs-neg";
     };
 
+    let metricsCache = new WeakMap();
+    const invalidateMetricsCache = () => {
+        metricsCache = new WeakMap();
+    };
+    const getCachedMetrics = (simResult, key, options) => {
+        if (!simResult || typeof simResult !== "object") {
+            return extractJigsSimMetrics(simResult, options);
+        }
+        const hit = metricsCache.get(simResult);
+        if (hit && hit.key === key) return hit.metrics;
+        const metrics = extractJigsSimMetrics(simResult, options);
+        metricsCache.set(simResult, { key, metrics });
+        return metrics;
+    };
+
     const getComputedRows = () => {
         if (!state.baselineSimResult) return [];
         const basePlayer = getBasePlayerData(state.runSnapshot, state.runTargetSlot);
         const priceSettings = getSelectedPriceSettings();
         const participatingHrids = getParticipatingHrids(state.runSnapshot);
-
-        const baselineMetrics = extractJigsSimMetrics(state.baselineSimResult, {
+        const metricsKey = JSON.stringify([state.runTargetHrid, participatingHrids, priceSettings]);
+        const metricsOpts = {
             targetPlayerHrid: state.runTargetHrid,
             participatingHrids,
             priceSettings,
-        });
+        };
+
+        const baselineMetrics = getCachedMetrics(state.baselineSimResult, metricsKey, metricsOpts);
         state.baselineMetrics = baselineMetrics;
 
         const baseRow = {
@@ -1339,11 +1356,7 @@ export function initJigsOptimizer({
         };
 
         const candRows = state.completedEntries.map((entry) => {
-            const metrics = extractJigsSimMetrics(entry.simResult, {
-                targetPlayerHrid: state.runTargetHrid,
-                participatingHrids,
-                priceSettings,
-            });
+            const metrics = getCachedMetrics(entry.simResult, metricsKey, metricsOpts);
             const costInfo = calculateCandidateCost(basePlayer, entry.changes, {
                 pricingMode: state.pricingMode,
                 applySellTax: state.applySellTax,
@@ -1837,31 +1850,65 @@ export function initJigsOptimizer({
                 renderResults();
             }
 
-            for (let i = 0; i < state.queue.length; i++) {
-                if (pool.isAborted()) break;
-                const cand = state.queue[i];
-                const elapsed = ((performance.now() - startTime) / 1000).toFixed(1);
-                setProgress(t("statusRunning", `Simulating ${i + 1}/${state.queue.length}: ${cand.label} (${elapsed}s)...`, {
-                    done: i + 1,
-                    total: state.queue.length,
-                    label: cand.label,
-                    elapsed,
+            const queueSnapshot = state.queue.slice();
+            const flatTasks = [];
+            const candResults = queueSnapshot.map(() => new Array(seeds.length));
+            const candRemaining = queueSnapshot.map(() => seeds.length);
+            const taskMeta = [];
+            for (let ci = 0; ci < queueSnapshot.length; ci++) {
+                const cand = queueSnapshot[ci];
+                for (let si = 0; si < seeds.length; si++) {
+                    flatTasks.push({
+                        workerMessage: buildWorkerMessage(state.runSnapshot, state.runTargetHrid, cand.changes, state.durationHours, seeds[si]),
+                    });
+                    taskMeta.push({ ci, si });
+                }
+            }
+            let completedCandidates = 0;
+            const completedByIndex = new Array(queueSnapshot.length);
+            if (flatTasks.length > 0) {
+                const elapsed0 = ((performance.now() - startTime) / 1000).toFixed(1);
+                setProgress(t("statusRunning", `Simulating 0/${queueSnapshot.length} (${elapsed0}s)...`, {
+                    done: 0,
+                    total: queueSnapshot.length,
+                    label: queueSnapshot[0].label,
+                    elapsed: elapsed0,
                 }));
-                const tasks = seeds.map((seed) => ({
-                    workerMessage: buildWorkerMessage(state.runSnapshot, state.runTargetHrid, cand.changes, state.durationHours, seed),
-                }));
-                const results = await pool.runBatch(tasks);
-                if (pool.isAborted()) break;
-                finishedWork += seeds.length;
-                const merged = mergeSimResults(results, { seeds, runs: seeds.length, fixedSeed: state.useFixedSeed });
-                state.completedEntries.push({
-                    id: cand.id,
-                    label: cand.label,
-                    changes: structuredClone(cand.changes),
-                    simResult: merged,
-                    manualCostOverride: cand.manualCostOverride ?? null,
+                await pool.runBatch(flatTasks, {
+                    onTaskResult: (taskIdx, simResult) => {
+                        if (pool.isAborted()) return;
+                        const { ci, si } = taskMeta[taskIdx];
+                        candResults[ci][si] = simResult;
+                        candRemaining[ci] -= 1;
+                        finishedWork += 1;
+                        const elapsed = ((performance.now() - startTime) / 1000).toFixed(1);
+                        if (candRemaining[ci] === 0) {
+                            const cand = queueSnapshot[ci];
+                            const merged = mergeSimResults(candResults[ci], {
+                                seeds,
+                                runs: seeds.length,
+                                fixedSeed: state.useFixedSeed,
+                            });
+                            completedByIndex[ci] = {
+                                id: cand.id,
+                                label: cand.label,
+                                changes: structuredClone(cand.changes),
+                                simResult: merged,
+                                manualCostOverride: cand.manualCostOverride ?? null,
+                            };
+                            state.completedEntries = completedByIndex.filter(Boolean);
+                            completedCandidates += 1;
+                            renderResults();
+                        }
+                        const shownDone = Math.min(queueSnapshot.length, completedCandidates);
+                        setProgress(t("statusRunning", `Simulating ${shownDone}/${queueSnapshot.length} (${finishedWork}/${totalWork} · ${elapsed}s)...`, {
+                            done: shownDone,
+                            total: queueSnapshot.length,
+                            label: queueSnapshot[Math.min(completedCandidates, queueSnapshot.length - 1)].label,
+                            elapsed,
+                        }));
+                    },
                 });
-                renderResults();
             }
 
             if (!pool.isAborted()) {
@@ -2021,6 +2068,7 @@ export function initJigsOptimizer({
             await fetchMarketPrices();
         } finally {
             btnRefreshPrices.disabled = false;
+            invalidateMetricsCache();
             updatePriceBadge();
             for (const ref of equipRowRefs.values()) {
                 updateEquipRowMarketDots(ref);
@@ -2041,6 +2089,7 @@ export function initJigsOptimizer({
     }
 
     onPricesUpdated(() => {
+        invalidateMetricsCache();
         updatePriceBadge();
         for (const ref of equipRowRefs.values()) {
             updateEquipRowMarketDots(ref);
@@ -2052,6 +2101,7 @@ export function initJigsOptimizer({
     });
 
     modalEl.addEventListener("show.bs.modal", () => {
+        invalidateMetricsCache();
         state.snapshot = getCurrentSnapshot();
         populateWorkersSelect();
         syncControlsToState();

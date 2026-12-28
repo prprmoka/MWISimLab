@@ -22,6 +22,8 @@ module.exports = (env, argv = {}) => ({
     // Keep the normalizer synchronous and Blob workers self-contained.
     { test: /(?:item|ability)DetailMap\.json$/, issuer: /[\\/]combatEngineInput\.js$/,
       type: 'json', use: path.resolve(__dirname, 'scripts/trigger-defaults-loader.cjs') },
+    { test: /(?:actionDetail|combatMonsterDetail)Map\.json$/, issuer: /[\\/]triggerOptimizerCore\.js$/,
+      type: 'json', use: path.resolve(__dirname, 'scripts/trigger-search-data-loader.cjs') },
     { test: /\.wasm$/, type: 'asset/resource' },
     { resourceQuery: /asset/, type: 'asset/resource' },
   ] }] },

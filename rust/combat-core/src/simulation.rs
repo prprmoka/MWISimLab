@@ -395,6 +395,20 @@ pub struct SimulationSummary<'a> {
     result: crate::result::ResultView<'a>,
     run: &'a EncounterRun,
 }
+impl EncounterRun {
+    pub fn lite_metrics(
+        &self,
+        player_names: &[String],
+    ) -> Result<crate::result::RawLiteMetrics, String> {
+        let Some(full) = &self.full else {
+            return Err("Not a simulation run".into());
+        };
+        if !self.done() {
+            return Err("Simulation is still running".into());
+        }
+        Ok(full.result.extract_raw_lite_metrics(self, player_names))
+    }
+}
 impl serde::Serialize for SimulationSummary<'_> {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeMap;
@@ -461,6 +475,51 @@ mod tests {
         let take_hp = |summary: &mut Value| summary["result"]["hitpointsGained"].take();
         assert_ne!(take_hp(&mut full), take_hp(&mut lite));
         assert_eq!(full, lite);
+    }
+
+    #[test]
+    fn lite_metrics_matches_result_view_json() {
+        let mut run = run_with_results();
+        let id = run.players[0];
+        let p_hrid = run.unit(id).hrid.to_string();
+        run.unit_mut(id).mana_costs.push(("/abilities/test".into(), 12.5));
+        run.emit(ResultOp::Attack {
+            source: id,
+            target: id,
+            ability: 1,
+            hit: crate::result::Hit::Damage(100.25),
+        });
+        run.emit(ResultOp::Attack {
+            source: id,
+            target: id,
+            ability: 1,
+            hit: crate::result::Hit::Miss,
+        });
+        run.emit(ResultOp::Death(id));
+        run.emit(ResultOp::Oom(id, true));
+        run.emit(ResultOp::Oom(id, false));
+        run.emit(ResultOp::Encounter);
+        run.time = run.case.time_limit;
+        let names = vec![p_hrid.clone()];
+        let raw = run.lite_metrics(&names).unwrap();
+        let view: Value =
+            serde_json::from_str(&serde_json::to_string(&run.simulation_summary().unwrap()).unwrap())
+                .unwrap();
+        let r = &view["result"];
+        assert_eq!(raw.sim_ns, r["simulatedTime"].as_f64().unwrap());
+        assert_eq!(raw.encounters, r["encounters"].as_f64().unwrap());
+        assert_eq!(raw.wipes, r["wipeEvents"].as_array().unwrap().len() as u64);
+        assert_eq!(raw.damage[0], 100.25);
+        assert_eq!(raw.deaths[0], r["deaths"][&p_hrid].as_f64().unwrap());
+        assert_eq!(raw.mana_used[0], 12.5);
+        assert_eq!(
+            raw.ran_out_of_mana[0],
+            r["playerRanOutOfMana"][&p_hrid].as_bool().unwrap()
+        );
+        assert_eq!(
+            raw.last_encounter_finish_time_ns,
+            r["lastEncounterFinishTime"].as_f64().unwrap()
+        );
     }
 
     #[test]

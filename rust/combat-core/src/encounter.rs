@@ -412,6 +412,35 @@ pub struct EncounterCase {
     #[serde(default)]
     pub scheduled: Vec<ScheduledEvent>,
 }
+struct HitBuffKeys {
+    fortify_uniques: [Rc<str>; 4],
+    exposed_uniques: [Rc<str>; 4],
+    resist_types: [Rc<str>; 4],
+}
+impl HitBuffKeys {
+    fn new() -> Self {
+        Self {
+            fortify_uniques: [
+                "/buff_uniques/talisman_fortify_armor".into(),
+                "/buff_uniques/talisman_fortify_water_resistance".into(),
+                "/buff_uniques/talisman_fortify_nature_resistance".into(),
+                "/buff_uniques/talisman_fortify_fire_resistance".into(),
+            ],
+            exposed_uniques: [
+                "/buff_uniques/provoke_exposed_armor".into(),
+                "/buff_uniques/provoke_exposed_water_resistance".into(),
+                "/buff_uniques/provoke_exposed_nature_resistance".into(),
+                "/buff_uniques/provoke_exposed_fire_resistance".into(),
+            ],
+            resist_types: [
+                "/buff_types/armor".into(),
+                "/buff_types/water_resistance".into(),
+                "/buff_types/nature_resistance".into(),
+                "/buff_types/fire_resistance".into(),
+            ],
+        }
+    }
+}
 pub struct EncounterRun {
     pub(crate) strings: Rc<crate::interner::Interner>,
     pub(crate) full: Option<crate::simulation::SimulationState>,
@@ -439,6 +468,7 @@ pub struct EncounterRun {
     blaze: Ability,
     bloom: Ability,
     mana_spring_id: u32,
+    hit_buff_keys: HitBuffKeys,
 }
 impl EncounterRun {
     pub fn new(case: EncounterCase, data: Rc<DefinitionSet>) -> Result<Self, String> {
@@ -516,6 +546,7 @@ impl EncounterRun {
             blaze: Ability::proc("blaze"),
             bloom: Ability::proc("bloom"),
             mana_spring_id,
+            hit_buff_keys: HitBuffKeys::new(),
         };
         run.push(CombatEvent::new(EventKind::Start, 0.0, None))?;
         Ok(run)
@@ -1097,14 +1128,9 @@ impl EncounterRun {
         if self.queue.has_pending_attack(id.slot()) {
             return Ok(());
         }
-        let unit = self.unit(id);
-        let mut slots: SmallVec<[usize; 8]> = (0..unit.abilities.len())
-            .filter(|&i| unit.abilities[i].is_some())
-            .collect();
-        if unit.player {
-            slots.sort_by_key(|&i| unit.abilities[i].as_ref().unwrap().cooldown <= 0.0);
-        }
-        for index in slots {
+        let slot_count = self.unit(id).sorted_ability_slots.len();
+        for pos in 0..slot_count {
+            let index = self.unit(id).sorted_ability_slots[pos];
             // Trigger evaluation only reads state. Copy the scalars needed by
             // scheduling rather than cloning every ability, effect and trigger.
             let (triggered, mana_cost, cast, charged, cooldown_on_start) = {
@@ -1190,6 +1216,11 @@ impl EncounterRun {
             // not change either roster. Keep the original per-side alive
             // snapshot and order, reusing its storage instead of cloning sides.
             for enemy_side in [false, true] {
+                // In simulation mode (`self.full.is_some()`), enemies are monsters spawned via
+                // MonsterTemplate and never carry consumables (`has_consumables == false`).
+                if enemy_side && self.full.is_some() {
+                    continue;
+                }
                 snapshot.clear();
                 let side = if enemy_side {
                     self.enemies.as_deref().unwrap_or_default()
@@ -1728,24 +1759,6 @@ impl EncounterRun {
         }
         Ok(result)
     }
-    fn test_buff(
-        &self,
-        unique: &str,
-        kind: &str,
-        ratio: f64,
-        flat: f64,
-        duration: f64,
-    ) -> CombatBuff {
-        CombatBuff {
-            instance: None,
-            unique_hrid: format!("/buff_uniques/{unique}").into(),
-            type_hrid: format!("/buff_types/{kind}").into(),
-            ratio_boost: ratio,
-            flat_boost: flat,
-            duration,
-            start_time: None,
-        }
-    }
     fn test_hit_buffs(
         &mut self,
         source: UnitId,
@@ -1767,23 +1780,15 @@ impl EncounterRun {
                 .min(3);
             unit.fortify_until = time + 5.0 * SECOND;
             let ratio = fortify * f64::from(unit.fortify_stacks);
-            let buffs: Vec<_> = [
-                "armor",
-                "water_resistance",
-                "nature_resistance",
-                "fire_resistance",
-            ]
-            .iter()
-            .map(|stat| {
-                self.test_buff(
-                    &format!("talisman_fortify_{stat}"),
-                    stat,
-                    ratio,
-                    0.0,
-                    5.0 * SECOND,
-                )
-            })
-            .collect();
+            let buffs: [CombatBuff; 4] = std::array::from_fn(|i| CombatBuff {
+                instance: None,
+                unique_hrid: self.hit_buff_keys.fortify_uniques[i].clone(),
+                type_hrid: self.hit_buff_keys.resist_types[i].clone(),
+                ratio_boost: ratio,
+                flat_boost: 0.0,
+                duration: 5.0 * SECOND,
+                start_time: None,
+            });
             self.buff(target, &buffs, Some(time))?;
             self.at(EventKind::BuffExpire, time + 5.0 * SECOND, Some(target))?;
         }
@@ -1801,31 +1806,23 @@ impl EncounterRun {
                     .max(0.0)
                 / 100.0)
                 .min(0.5);
-            let buffs: Vec<_> = [
-                "armor",
-                "water_resistance",
-                "nature_resistance",
-                "fire_resistance",
-            ]
-            .iter()
-            .map(|stat| {
-                self.test_buff(
-                    &format!("provoke_exposed_{stat}"),
-                    stat,
-                    -ratio,
-                    0.0,
-                    6.0 * SECOND,
-                )
-            })
-            .collect();
-            for buff in buffs {
-                self.apply_ability_buff(target, source, buff)?;
-            }
-            self.at(
-                EventKind::BuffExpire,
-                self.time + 6.0 * SECOND,
-                Some(source),
+            let buffs: [CombatBuff; 4] = std::array::from_fn(|i| CombatBuff {
+                instance: None,
+                unique_hrid: self.hit_buff_keys.exposed_uniques[i].clone(),
+                type_hrid: self.hit_buff_keys.resist_types[i].clone(),
+                ratio_boost: -ratio,
+                flat_boost: 0.0,
+                duration: 6.0 * SECOND,
+                start_time: None,
+            });
+            let time = self.time;
+            self.units.get_mut(source).unwrap().attributes.add_ability_buffs(
+                target.index(),
+                &buffs,
+                time,
+                &self.data,
             )?;
+            self.at(EventKind::BuffExpire, time + 6.0 * SECOND, Some(source))?;
         }
         Ok(())
     }

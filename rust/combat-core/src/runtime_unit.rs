@@ -33,6 +33,7 @@ pub struct RuntimeUnit {
     pub enrage_time: f64,
     pub experience_rate: f64,
     pub abilities: Vec<Option<Ability>>,
+    pub sorted_ability_slots: smallvec::SmallVec<[usize; 8]>,
     pub food: Vec<Option<Consumable>>,
     pub drinks: Vec<Option<Consumable>>,
     pub mana_costs: Vec<(String, f64)>,
@@ -122,28 +123,36 @@ impl RuntimeUnit {
                 )
             }
         };
+        let mut sorted_ability_slots: smallvec::SmallVec<[usize; 8]> = (0..abilities.len())
+            .filter(|&i| abilities[i].is_some())
+            .collect();
+        if player {
+            sorted_ability_slots.sort_by_key(|&i| abilities[i].as_ref().unwrap().cooldown <= 0.0);
+        }
+        let task_monster = match &case.input {
+            UnitInput::Monster(input) => {
+                definition(data, "combatMonsterDetailMap", &input.hrid)?["isTaskMonster"]
+                    .as_bool()
+                    .unwrap_or(false)
+            }
+            _ => false,
+        };
+        let boss = match &case.input {
+            UnitInput::Monster(input) => {
+                definition(data, "combatMonsterDetailMap", &input.hrid)?["isBoss"]
+                    .as_bool()
+                    .unwrap_or(false)
+            }
+            _ => false,
+        };
         Ok(Self {
-            case: std::rc::Rc::new(case.clone()),
+            case: std::rc::Rc::new(case),
             attributes,
             hid: 0,
             hrid,
             player,
-            task_monster: match &case.input {
-                UnitInput::Monster(input) => {
-                    definition(data, "combatMonsterDetailMap", &input.hrid)?["isTaskMonster"]
-                        .as_bool()
-                        .unwrap_or(false)
-                }
-                _ => false,
-            },
-            boss: match &case.input {
-                UnitInput::Monster(input) => {
-                    definition(data, "combatMonsterDetailMap", &input.hrid)?["isBoss"]
-                        .as_bool()
-                        .unwrap_or(false)
-                }
-                _ => false,
-            },
+            task_monster,
+            boss,
             charging_until: None,
             overkill_damage: 0.0,
             fortify_stacks: 0,
@@ -152,6 +161,7 @@ impl RuntimeUnit {
             enrage_time,
             experience_rate: 0.0,
             abilities,
+            sorted_ability_slots,
             cooling: Default::default(),
             has_consumables: food.iter().chain(&drinks).any(Option::is_some),
             food,
@@ -361,6 +371,7 @@ pub struct MonsterTemplate {
     task_monster: bool,
     enrage_time: f64,
     abilities: Vec<Option<Ability>>,
+    sorted_ability_slots: smallvec::SmallVec<[usize; 8]>,
 }
 impl MonsterTemplate {
     pub fn new(case: AttributeCase, data: &DefinitionSet) -> Result<Self, String> {
@@ -374,6 +385,7 @@ impl MonsterTemplate {
             task_monster: u.task_monster,
             enrage_time: u.enrage_time,
             abilities: u.abilities,
+            sorted_ability_slots: u.sorted_ability_slots,
         })
     }
     pub fn spawn(&self) -> RuntimeUnit {
@@ -395,6 +407,7 @@ impl MonsterTemplate {
             enrage_time: self.enrage_time,
             experience_rate: 0.0,
             abilities: self.abilities.clone(),
+            sorted_ability_slots: self.sorted_ability_slots.clone(),
             food: vec![None; 3],
             drinks: vec![None; 3],
             mana_costs: vec![],

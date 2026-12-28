@@ -70,14 +70,43 @@ export function runSimulationWorkerPool(tasks, { createWorker, concurrency, onPr
         let next = 0;
         let completed = 0;
         let settled = false;
+        let lastReportMs = 0;
+        let trailingReportTimer = null;
+        const clearTrailing = () => {
+            if (trailingReportTimer !== null) {
+                clearTimeout(trailingReportTimer);
+                trailingReportTimer = null;
+            }
+        };
+        const emitProgress = () => {
+            lastReportMs = Date.now();
+            onProgress(progress.reduce((sum, value) => sum + value, 0) / tasks.length);
+        };
+        const report = (force = false) => {
+            if (force) {
+                clearTrailing();
+                emitProgress();
+                return;
+            }
+            const remaining = 100 - (Date.now() - lastReportMs);
+            if (remaining <= 0) {
+                clearTrailing();
+                emitProgress();
+            } else if (trailingReportTimer === null) {
+                trailingReportTimer = setTimeout(() => {
+                    trailingReportTimer = null;
+                    if (!settled) emitProgress();
+                }, remaining);
+            }
+        };
         const finish = error => {
             if (settled) return;
             settled = true;
+            clearTrailing();
             for (const worker of workers) worker.terminate();
             if (error) reject(error);
             else resolve(results);
         };
-        const report = () => onProgress(progress.reduce((sum, value) => sum + value, 0) / tasks.length);
         const assign = worker => {
             if (settled || next >= tasks.length) return;
             const index = next++;
@@ -92,7 +121,7 @@ export function runSimulationWorkerPool(tasks, { createWorker, concurrency, onPr
                     results[index] = data.simResult;
                     onResult(index, data);
                     progress[index] = 1;
-                    report();
+                    report(completed + 1 === tasks.length);
                     if (++completed === tasks.length) finish();
                     else assign(worker);
                 }
@@ -160,7 +189,7 @@ export function createPersistentSimulationWorkerPool({
         }
     };
 
-    const runBatch = async (tasks) => {
+    const runBatch = async (tasks, { onTaskResult } = {}) => {
         if (aborted || !Array.isArray(tasks) || tasks.length === 0) return [];
         const actualCount = Math.max(1, Math.min(maxWorkers, tasks.length));
         while (workers.length < actualCount) {
@@ -203,6 +232,9 @@ export function createPersistentSimulationWorkerPool({
                         if (event.data?.type === "simulation_result") {
                             results[taskIdx] = event.data.simResult;
                             doneCount += 1;
+                            if (typeof onTaskResult === "function") {
+                                onTaskResult(taskIdx, event.data.simResult, doneCount, tasks.length);
+                            }
                             if (typeof onTaskProgress === "function") {
                                 onTaskProgress(doneCount, tasks.length, taskIdx, event.data.simResult);
                             }

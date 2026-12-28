@@ -64,7 +64,7 @@ fn parse_args() -> Result<Config, String> {
 
 enum InMsg {
     Line(String),
-    Done { job_key: u64, result: Value },
+    Done { job_key: u64, result: String },
     Eof,
 }
 
@@ -79,7 +79,7 @@ struct BatchRec {
     request_id: Value,
     session_id: String,
     cancel: Arc<AtomicBool>,
-    results: Vec<Option<Value>>,
+    results: Vec<Option<String>>,
     remaining: usize,
 }
 
@@ -274,8 +274,9 @@ fn handle_open(state: &mut Central, request_id: &Value, msg: &Value) {
             return;
         }
     };
+    let request_json: Arc<str> = Arc::from(request.to_string());
     if let Err(message) =
-        serde_json::from_value::<mwi_combat_core::simulation::SimulationInput>(request.clone())
+        serde_json::from_str::<mwi_combat_core::simulation::SimulationInput>(&request_json)
     {
         send_error(state, request_id, "invalid_request", &message.to_string());
         return;
@@ -291,7 +292,6 @@ fn handle_open(state: &mut Central, request_id: &Value, msg: &Value) {
     let fingerprint = environment_fingerprint(&request, &targets, server_test, &state.cfg.worker);
     state.next_session += 1;
     let session_id = format!("s{}", state.next_session);
-    let request_json: Arc<str> = Arc::from(request.to_string());
     state.sessions.insert(
         session_id.clone(),
         SessionRec {
@@ -481,7 +481,7 @@ fn handle_close(state: &mut Central, request_id: &Value, msg: &Value) {
     );
 }
 
-fn handle_done(state: &mut Central, job_key: u64, result: Value) {
+fn handle_done(state: &mut Central, job_key: u64, result: String) {
     state.queued = state.queued.saturating_sub(1);
     let Some((batch_key, order_index)) = state.job_batch.remove(&job_key) else {
         return;
@@ -496,27 +496,35 @@ fn handle_done(state: &mut Central, job_key: u64, result: Value) {
     }
     if complete {
         if let Some(batch) = state.batches.remove(&batch_key) {
-            let results: Vec<Value> = batch
+            let cap: usize = batch
                 .results
-                .into_iter()
-                .map(|entry| {
-                    entry.unwrap_or_else(|| {
-                        json!({
-                            "status": "error",
-                            "error": { "code": "missing_result", "message": "Missing result" }
-                        })
-                    })
-                })
-                .collect();
-            send_reply(
-                state,
-                &batch.request_id,
-                json!({
-                    "batchId": batch_key,
-                    "cancelled": batch.cancel.load(Ordering::Relaxed),
-                    "results": results
-                }),
-            );
+                .iter()
+                .map(|r| r.as_ref().map_or(96, String::len) + 1)
+                .sum::<usize>()
+                + 128;
+            let mut line = String::with_capacity(cap);
+            let req_id = serde_json::to_string(&batch.request_id).unwrap_or_else(|_| "null".into());
+            let cancelled = batch.cancel.load(Ordering::Relaxed);
+            line.push_str("{\"requestId\":");
+            line.push_str(&req_id);
+            line.push_str(",\"ok\":true,\"result\":{\"batchId\":");
+            line.push_str(&batch_key.to_string());
+            line.push_str(",\"cancelled\":");
+            line.push_str(if cancelled { "true" } else { "false" });
+            line.push_str(",\"results\":[");
+            for (i, entry) in batch.results.into_iter().enumerate() {
+                if i > 0 {
+                    line.push(',');
+                }
+                match entry {
+                    Some(encoded) => line.push_str(&encoded),
+                    None => line.push_str(
+                        "{\"status\":\"error\",\"error\":{\"code\":\"missing_result\",\"message\":\"Missing result\"}}",
+                    ),
+                }
+            }
+            line.push_str("]}}");
+            let _ = state.out.send(line);
         }
     }
 }

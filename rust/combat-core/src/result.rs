@@ -660,6 +660,124 @@ impl Serialize for Experience<'_> {
         m.end()
     }
 }
+pub struct RawLiteMetrics {
+    pub sim_ns: f64,
+    pub is_dungeon: bool,
+    pub is_labyrinth: bool,
+    pub encounters: f64,
+    pub dungeons_completed: u32,
+    pub dungeons_failed: u32,
+    pub wipes: u64,
+    pub last_dungeon_finish_time_ns: f64,
+    pub last_encounter_finish_time_ns: f64,
+    pub damage: Vec<f64>,
+    pub deaths: Vec<f64>,
+    pub experience: Vec<[f64; 7]>,
+    pub mana_used: Vec<f64>,
+    pub ran_out_of_mana: Vec<bool>,
+    pub oom_time_ns: Vec<f64>,
+}
+
+impl SimResult {
+    pub(crate) fn extract_raw_lite_metrics(
+        &self,
+        run: &crate::encounter::EncounterRun,
+        player_names: &[String],
+    ) -> RawLiteMetrics {
+        let full = run.full.as_ref().expect("simulation state");
+        let (is_dungeon, dungeons_completed, dungeons_failed) = match &full.zone {
+            Some(z) if z.dungeon => (true, z.completed, z.failed),
+            _ => (false, 0, 0),
+        };
+        let n = player_names.len();
+        let mut damage = Vec::with_capacity(n);
+        let mut deaths = Vec::with_capacity(n);
+        let mut experience = Vec::with_capacity(n);
+        let mut mana_used = Vec::with_capacity(n);
+        let mut ran_out_of_mana = Vec::with_capacity(n);
+        let mut oom_time_ns = Vec::with_capacity(n);
+        for name in player_names {
+            let hid = self.strings.get(name);
+            let mut dmg = 0.0f64;
+            if let Some(hid) = hid {
+                if let Some(targets) = self.attacks.counts.get(&hid) {
+                    for abilities in targets.values() {
+                        for hist in abilities.values() {
+                            for (dmg_key, &count) in &hist.counts {
+                                if dmg_key.0 != u64::MAX {
+                                    let d = f64::from_bits(dmg_key.0);
+                                    if d.is_finite() {
+                                        dmg += d * count;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            damage.push(dmg);
+            deaths.push(
+                hid.and_then(|id| self.deaths.get(&id))
+                    .map_or(0.0, |v| v.value()),
+            );
+            experience.push(
+                hid.and_then(|id| self.experience_gained.get(&id))
+                    .map_or([0.0; 7], |arr| arr.map(JsonNum::value)),
+            );
+            let mut matched = 0usize;
+            let mut mana_sum = 0.0f64;
+            for id in &run.players {
+                let u = run.unit(*id);
+                if u.hrid.as_ref() == name {
+                    matched += 1;
+                    for (_, v) in &u.mana_costs {
+                        mana_sum += JsonNum::float(*v).value();
+                    }
+                }
+            }
+            if matched > 1 {
+                let mut merged: IndexMap<&str, f64, FxBuildHasher> = Default::default();
+                for id in &run.players {
+                    let u = run.unit(*id);
+                    if u.hrid.as_ref() == name {
+                        for (k, v) in &u.mana_costs {
+                            merged.insert(k.as_str(), JsonNum::float(*v).value());
+                        }
+                    }
+                }
+                mana_sum = merged.into_values().sum();
+            }
+            mana_used.push(mana_sum);
+            ran_out_of_mana.push(
+                hid.and_then(|id| self.player_ran_out_of_mana.get(&id))
+                    .copied()
+                    .unwrap_or(false),
+            );
+            oom_time_ns.push(
+                hid.and_then(|id| self.oom.get(&id))
+                    .map_or(0.0, |o| o.total_time_for_out_of_mana.value()),
+            );
+        }
+        RawLiteMetrics {
+            sim_ns: run.time,
+            is_dungeon,
+            is_labyrinth: self.lab.is_some(),
+            encounters: self.encounters.value(),
+            dungeons_completed,
+            dungeons_failed,
+            wipes: self.wipe_events.len() as u64,
+            last_dungeon_finish_time_ns: self.last_dungeon_finish_time.value(),
+            last_encounter_finish_time_ns: self.last_encounter_finish_time.value(),
+            damage,
+            deaths,
+            experience,
+            mana_used,
+            ran_out_of_mana,
+            oom_time_ns,
+        }
+    }
+}
+
 pub struct ResultView<'a> {
     pub result: &'a SimResult,
     pub run: Option<&'a crate::encounter::EncounterRun>,

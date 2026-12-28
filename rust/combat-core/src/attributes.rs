@@ -438,29 +438,79 @@ impl AttributeUnit {
             }
         })
     }
+    fn apply_buff_entry(&mut self, mut buff: CombatBuff, time: Option<f64>) -> (bool, bool) {
+        buff.start_time = time;
+        if let Some(entry) = self
+            .buffs
+            .iter_mut()
+            .find(|entry| entry.key == buff.unique_hrid)
+        {
+            let type_id = self.strings.intern(&buff.type_hrid);
+            let unique_id = self.strings.intern(&buff.unique_hrid);
+            let mask_changed = entry.type_id != type_id || entry.unique_id != unique_id;
+            if entry.type_id != type_id {
+                self.stats_synced = false;
+            }
+            let changed = entry.buff.ratio_boost != buff.ratio_boost
+                || entry.buff.flat_boost != buff.flat_boost;
+            entry.kind = BuffKind::from_hrid(&buff.type_hrid);
+            entry.unique_id = unique_id;
+            entry.type_id = type_id;
+            entry.buff = buff;
+            (changed, mask_changed)
+        } else {
+            insert_buff(
+                &mut self.buffs,
+                BuffEntry::new(buff.unique_hrid.clone(), buff, &self.strings),
+            );
+            (true, true)
+        }
+    }
     pub(crate) fn add_ability_buff(
         &mut self,
         caster: usize,
-        mut buff: CombatBuff,
+        buff: CombatBuff,
         time: f64,
         data: &DefinitionSet,
     ) -> Result<(), String> {
-        buff.start_time = Some(time);
-        buff.instance = None;
-        let key = buff.unique_hrid.clone();
-        if let Some((_, current)) = self
-            .ability_buff_sources
-            .iter_mut()
-            .find(|(id, b)| *id == caster && b.unique_hrid == key)
-        {
-            *current = buff;
-        } else {
-            self.ability_buff_sources.push((caster, buff));
+        self.add_ability_buffs(caster, std::slice::from_ref(&buff), time, data)
+    }
+    pub(crate) fn add_ability_buffs(
+        &mut self,
+        caster: usize,
+        buffs: &[CombatBuff],
+        time: f64,
+        data: &DefinitionSet,
+    ) -> Result<(), String> {
+        let mut changed = false;
+        let mut mask_changed = false;
+        for buff in buffs {
+            let mut buff = buff.clone();
+            buff.start_time = Some(time);
+            buff.instance = None;
+            let key = buff.unique_hrid.clone();
+            if let Some((_, current)) = self
+                .ability_buff_sources
+                .iter_mut()
+                .find(|(id, b)| *id == caster && b.unique_hrid == key)
+            {
+                *current = buff;
+            } else {
+                self.ability_buff_sources.push((caster, buff));
+            }
+            if let Some(best) =
+                strongest_ability_buff(&self.ability_buff_sources, &key, time).cloned()
+            {
+                let start = best.start_time;
+                let (c, m) = self.apply_buff_entry(best, start);
+                changed |= c;
+                mask_changed |= m;
+            }
         }
-        if let Some(best) = strongest_ability_buff(&self.ability_buff_sources, &key, time).cloned()
-        {
-            let start = best.start_time;
-            self.add_buffs(&[best], start, data)?;
+        if changed {
+            self.update(data)?;
+        } else if mask_changed {
+            self.sync_buff_masks();
         }
         Ok(())
     }
@@ -471,34 +521,16 @@ impl AttributeUnit {
         data: &DefinitionSet,
     ) -> Result<(), String> {
         let mut changed = false;
+        let mut mask_changed = false;
         for buff in buffs {
-            let mut buff = buff.clone();
-            buff.start_time = time;
-            if let Some(entry) = self
-                .buffs
-                .iter_mut()
-                .find(|entry| entry.key == buff.unique_hrid)
-            {
-                if entry.type_id != self.strings.intern(&buff.type_hrid) {
-                    self.stats_synced = false;
-                }
-                changed |= entry.buff.ratio_boost != buff.ratio_boost
-                    || entry.buff.flat_boost != buff.flat_boost;
-                entry.kind = BuffKind::from_hrid(&buff.type_hrid);
-                entry.unique_id = self.strings.intern(&buff.unique_hrid);
-                entry.type_id = self.strings.intern(&buff.type_hrid);
-                entry.buff = buff;
-            } else {
-                changed = true;
-                insert_buff(
-                    &mut self.buffs,
-                    BuffEntry::new(buff.unique_hrid.clone(), buff, &self.strings),
-                );
-            }
+            let (c, m) = self.apply_buff_entry(buff.clone(), time);
+            changed |= c;
+            mask_changed |= m;
         }
-        self.sync_buff_masks();
         if changed {
             self.update(data)?;
+        } else if mask_changed {
+            self.sync_buff_masks();
         }
         Ok(())
     }
@@ -760,11 +792,12 @@ impl AttributeUnit {
             e.slot == "/equipment_types/two_hand"
                 && e.hrid.as_ref().is_some_and(|h| h.contains("bulwark"))
         });
-        if matches!(self.input.as_ref(), UnitInput::Player(_)) {
+        if let UnitInput::Player(player) = self.input.as_ref() {
             stats.prepare_training(data);
+            crate::talismans::apply(&player.talismans, data, &mut stats)?;
         }
-        // Cache the original equipment sums before levels or buffs are applied.
-        // Equipment is private and Equip invalidates it; definition sets are immutable.
+        // Cache the original equipment and talisman sums before levels or buffs are applied.
+        // Equipment and talismans are private and Equip invalidates this cache; definition sets are immutable.
         // Preserve the original accumulation order on every cache miss.
         if matches!(self.input.as_ref(), UnitInput::Player(_)) {
             self.equipment_base = Some(Rc::new(EquipmentStatsCache {
@@ -788,9 +821,6 @@ impl AttributeUnit {
         self.sync_buff_masks();
         self.initialized = true;
         let mut stats = self.initial_stats(data)?;
-        if let UnitInput::Player(player) = self.input.as_ref() {
-            crate::talismans::apply(&player.talismans, data, &mut stats)?;
-        }
         // This index lives only for this recalculation, so refresh/removal and
         // shared buff timestamps keep their original update timing.
         let shrines = match self.input.as_ref() {
@@ -1592,5 +1622,74 @@ mod tests {
         }
         unit.update(&old).unwrap();
         assert_eq!(unit.details.total_armor, 7.2);
+    }
+
+    #[test]
+    fn talisman_bonuses_persist_across_equipment_cache_hits_and_equip() {
+        let data = DefinitionSet::parse(
+            &json!({
+                "schemaVersion": 1, "sourceSha256": "tal",
+                "definitions": {
+                    "actionDetailMap": {}, "abilityDetailMap": {}, "combatMonsterDetailMap": {},
+                    "enhancementLevelTotalBonusMultiplierTable": [0.0, 0.02],
+                    "itemDetailMap": {
+                        "/items/test_helmet": {
+                            "equipmentDetail": { "combatStats": { "armor": 5.0 }, "combatEnhancementBonuses": {} }
+                        },
+                        "/items/talisman_belt": {
+                            "equipmentDetail": {
+                                "combatStats": { "talismanSlots": 1.0, "talismanPower": 0.1 },
+                                "combatEnhancementBonuses": { "talismanPower": 0.5 }
+                            }
+                        }
+                    },
+                    "talismanModifierDetailMap": {
+                        "/talisman_modifiers/armor": {
+                            "groupHrid": "/talisman_modifier_groups/normal",
+                            "keys": ["armor"],
+                            "gradeValues": [10.0, 12.0, 14.0, 16.0, 18.0, 20.0]
+                        }
+                    }
+                }
+            })
+            .to_string(),
+            "tal",
+        )
+        .unwrap();
+        let case: AttributeCase = serde_json::from_value(json!({"input": {
+            "kind": "player", "inputVersion": 1, "hrid": "player1",
+            "levels": [1, 1, 1, 1, 1, 1, 1],
+            "equipment": [{ "slot": "/equipment_types/head", "hrid": "/items/test_helmet", "enhancementLevel": 0 }],
+            "talismans": {
+                "belt": { "hrid": "/items/talisman_belt", "enhancementLevel": 1 },
+                "slots": [{
+                    "slotIndex": 1, "talismanTypeHrid": "/talisman_types/combat",
+                    "modifiers": [{ "hrid": "/talisman_modifiers/armor", "grade": 1 }]
+                }]
+            },
+            "houseRooms": [], "achievements": {}, "shrines": [0, 0, 0, 0, 0],
+            "guildBuffs": [], "food": [], "drinks": [], "abilities": [], "debuffOnLevelGap": 0
+        }}))
+        .unwrap();
+        let mut unit = AttributeUnit::new(case.input.clone(), &data).unwrap();
+        let expected_armor = 0.2 + 5.0 + 10.0 * (1.0 + 0.1 + 0.02 * 0.5);
+        assert!((unit.details.total_armor - expected_armor).abs() < 1e-12);
+        // Repeated update hits equipment_base cache and must preserve talisman armor.
+        unit.update(&data).unwrap();
+        assert!((unit.details.total_armor - expected_armor).abs() < 1e-12);
+        // Unequipping head invalidates cache; talisman armor must still be applied.
+        unit.apply(
+            &AttributeStep::Equip {
+                equipment: EquipmentInput {
+                    slot: "/equipment_types/head".into(),
+                    hrid: None,
+                    enhancement_level: 0.0,
+                },
+            },
+            &case,
+            &data,
+        )
+        .unwrap();
+        assert!((unit.details.total_armor - (expected_armor - 5.0)).abs() < 1e-12);
     }
 }

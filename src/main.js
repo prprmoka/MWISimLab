@@ -280,13 +280,88 @@ let playerDataMap = {
     "5": "{\"player\":{\"attackLevel\":1,\"magicLevel\":1,\"meleeLevel\":1,\"rangedLevel\":1,\"defenseLevel\":1,\"staminaLevel\":1,\"intelligenceLevel\":1,\"equipment\":[]},\"food\":{\"/action_types/combat\":[{\"itemHrid\":\"\"},{\"itemHrid\":\"\"},{\"itemHrid\":\"\"}]},\"drinks\":{\"/action_types/combat\":[{\"itemHrid\":\"\"},{\"itemHrid\":\"\"},{\"itemHrid\":\"\"}]},\"abilities\":[{\"abilityHrid\":\"\",\"level\":\"1\"},{\"abilityHrid\":\"\",\"level\":\"1\"},{\"abilityHrid\":\"\",\"level\":\"1\"},{\"abilityHrid\":\"\",\"level\":\"1\"},{\"abilityHrid\":\"\",\"level\":\"1\"}],\"triggerMap\":{},\"zone\":\"/actions/combat/fly\",\"simulationTime\":\"100\",\"houseRooms\":{\"/house_rooms/dairy_barn\":0,\"/house_rooms/garden\":0,\"/house_rooms/log_shed\":0,\"/house_rooms/forge\":0,\"/house_rooms/workshop\":0,\"/house_rooms/sewing_parlor\":0,\"/house_rooms/kitchen\":0,\"/house_rooms/brewery\":0,\"/house_rooms/laboratory\":0,\"/house_rooms/dining_room\":0,\"/house_rooms/library\":0,\"/house_rooms/dojo\":0,\"/house_rooms/gym\":0,\"/house_rooms/armory\":0,\"/house_rooms/archery_range\":0,\"/house_rooms/mystical_study\":0,\"/house_rooms/observatory\":0},\"achievements\":{}}"
 };
 
+let pendingProgressFrame = 0;
+let pendingProgressTimer = null;
+let lastProgressPaintMs = 0;
+let pendingProgressState = null;
+
+function cancelPendingProgressBar() {
+    if (pendingProgressFrame && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(pendingProgressFrame);
+    }
+    pendingProgressFrame = 0;
+    if (pendingProgressTimer !== null) {
+        clearTimeout(pendingProgressTimer);
+        pendingProgressTimer = null;
+    }
+    pendingProgressState = null;
+}
+
+function flushProgressBar() {
+    pendingProgressFrame = 0;
+    if (pendingProgressTimer !== null) {
+        clearTimeout(pendingProgressTimer);
+        pendingProgressTimer = null;
+    }
+    if (!pendingProgressState || !progressbar) return;
+    lastProgressPaintMs = Date.now();
+    progressbar.style.width = `${pendingProgressState.pct}%`;
+    progressbar.textContent = pendingProgressState.text;
+}
+
+function scheduleProgressBar(pct, text, immediate = false) {
+    pendingProgressState = { pct, text };
+    if (immediate) {
+        if (pendingProgressFrame && typeof cancelAnimationFrame === "function") {
+            cancelAnimationFrame(pendingProgressFrame);
+            pendingProgressFrame = 0;
+        }
+        flushProgressBar();
+        return;
+    }
+    const remaining = 100 - (Date.now() - lastProgressPaintMs);
+    if (remaining <= 0) {
+        if (!pendingProgressFrame) {
+            if (typeof requestAnimationFrame === "function") {
+                pendingProgressFrame = requestAnimationFrame(flushProgressBar);
+            } else {
+                flushProgressBar();
+            }
+        }
+    } else if (pendingProgressTimer === null && !pendingProgressFrame) {
+        pendingProgressTimer = setTimeout(() => {
+            pendingProgressTimer = null;
+            if (pendingProgressState && !pendingProgressFrame) {
+                if (typeof requestAnimationFrame === "function") {
+                    pendingProgressFrame = requestAnimationFrame(flushProgressBar);
+                } else {
+                    flushProgressBar();
+                }
+            }
+        }, remaining);
+    }
+}
+
+function debounceUi(fn, delayMs = 150) {
+    let timer = null;
+    return (...args) => {
+        if (timer !== null) clearTimeout(timer);
+        timer = setTimeout(() => {
+            timer = null;
+            fn(...args);
+        }, delayMs);
+    };
+}
+
+const debouncedUpdateCombatStatsUI = debounceUi(() => updateCombatStatsUI(), 150);
+const debouncedUpdateUI = debounceUi(() => updateUI(), 150);
+
 // #region Worker
 
 function onWorkerMessage(event) {
     switch (event.data.type) {
         case "simulation_result":
-            progressbar.style.width = "100%";
-            progressbar.innerHTML = "100% (" + ((Date.now() - simStartTime) / 1000).toFixed(2) + "s)";
+            scheduleProgressBar(100, "100% (" + ((Date.now() - simStartTime) / 1000).toFixed(2) + "s)", true);
             //console.log("SIM RESULTS: ", event.data.simResult);
             showSimulationResult(event.data.simResult);
             void saveCompletedSimulationHistory(event.data.simResult);
@@ -297,14 +372,14 @@ function onWorkerMessage(event) {
             break;
         case "simulation_progress":
             let progress = Math.floor(100 * event.data.progress);
-            progressbar.style.width = progress + "%";
-            progressbar.innerHTML = progress + "% (" + ((Date.now() - simStartTime) / 1000).toFixed(2) + "s)";
+            scheduleProgressBar(progress, progress + "% (" + ((Date.now() - simStartTime) / 1000).toFixed(2) + "s)");
             // 实时更新图表
             if (event.data.timeSeriesData && document.getElementById('hpMpVisualizationToggle').checked) {
                 updateChartsRealtime(event.data.timeSeriesData);
             }
             break;
         case "simulation_error":
+            cancelPendingProgressBar();
             pendingSimulationHistoryContext = null;
             buttonStartSimulation.disabled = false;
             buttonStopSimulation.style.display = 'none';
@@ -317,8 +392,7 @@ function onMultiWorkerMessage(event) {
     switch (event.data.type) {
         case "simulation_result_allZones":
         case "simulation_result_allLabyrinths":
-            progressbar.style.width = "100%";
-            progressbar.innerHTML = "100% (" + ((Date.now() - simStartTime) / 1000).toFixed(2) + "s)";
+            scheduleProgressBar(100, "100% (" + ((Date.now() - simStartTime) / 1000).toFixed(2) + "s)", true);
             showAllSimulationResults(event.data.simResults);
             updateContent();
             buttonStartSimulation.disabled = false;
@@ -327,10 +401,10 @@ function onMultiWorkerMessage(event) {
             break;
         case "simulation_progress":
             let progress = Math.floor(100 * event.data.progress);
-            progressbar.style.width = progress + "%";
-            progressbar.innerHTML = progress + "% (" + ((Date.now() - simStartTime) / 1000).toFixed(2) + "s)";
+            scheduleProgressBar(progress, progress + "% (" + ((Date.now() - simStartTime) / 1000).toFixed(2) + "s)");
             break;
         case "simulation_error":
+            cancelPendingProgressBar();
             buttonStartSimulation.disabled = false;
             buttonStopSimulation.style.display = 'none';
             showErrorModal(event.data.error.toString());
@@ -423,7 +497,7 @@ function initHouseRoomsModal() {
             let inputValue = e.target.value;
             const hrid = e.target.dataset.houseHrid;
             player.houseRooms[hrid] = Math.max(0, Math.trunc(Number(inputValue)) || 0);
-            updateCombatStatsUI();
+            debouncedUpdateCombatStatsUI();
         });
 
         levelCol.appendChild(levelInput);
@@ -523,7 +597,7 @@ function initGuildCombatBuffLevels() {
         levelInput.dataset.guildCombatBuff = key;
         levelInput.addEventListener("input", (event) => {
             player.guildCombatBuffLevels[key] = normalizeGuildCombatShrineLevel(event.target.value);
-            updateUI();
+            debouncedUpdateUI();
         });
         levelInput.addEventListener("change", (event) => {
             event.target.value = normalizeGuildCombatShrineLevel(event.target.value);
@@ -1619,6 +1693,7 @@ function clearCombatProfileResults() {
     for (const id of ["simulationBossTimeHeading", "simulationHpSpentHeading", "combatChartsContainer"]) document.getElementById(id).classList.add("d-none");
     renderWipeEvents({ wipeEvents: [] });
     resetDamageDetails(); destroyChart("hpChart"); destroyChart("mpChart");
+    cancelPendingProgressBar();
     progressbar.style.width = "0%"; progressbar.textContent = "";
 }
 
@@ -7203,8 +7278,9 @@ function initSimulationControls() {
             activeMultiRunCancel();
             activeMultiRunCancel = null;
         }
+        cancelPendingProgressBar();
         progressbar.style.width = "0%";
-        progressbar.innerHTML = "0%";
+        progressbar.textContent = "0%";
         if (worker) {
             worker.terminate();
         }
@@ -7388,6 +7464,7 @@ function startSimulation(selectedPlayers) {
             const failPool = (error) => {
                 if (settled || cancelled) return;
                 settled = true;
+                cancelPendingProgressBar();
                 cleanupPool();
                 pendingSimulationHistoryContext = null;
                 buttonStartSimulation.disabled = false;
@@ -7395,12 +7472,11 @@ function startSimulation(selectedPlayers) {
                 showErrorModal(String(error?.message || error));
             };
 
-            const reportProgress = () => {
+            const reportProgress = (immediate = false) => {
                 const overall = taskProgress.reduce((sum, p) => sum + p, 0) / runs;
                 const pct = Math.floor(100 * overall);
                 const elapsed = ((Date.now() - simStartTime) / 1000).toFixed(2);
-                progressbar.style.width = pct + "%";
-                progressbar.innerHTML = `${pct}% (${completed}/${runs} · ${elapsed}s)`;
+                scheduleProgressBar(pct, `${pct}% (${completed}/${runs} · ${elapsed}s)`, immediate);
             };
 
             const assignTask = (pw) => {
@@ -7430,8 +7506,7 @@ function startSimulation(selectedPlayers) {
                                 seeds,
                             });
                             const elapsed = ((Date.now() - simStartTime) / 1000).toFixed(2);
-                            progressbar.style.width = "100%";
-                            progressbar.innerHTML = `100% (${runs}/${runs} · ${elapsed}s)`;
+                            scheduleProgressBar(100, `100% (${runs}/${runs} · ${elapsed}s)`, true);
                             showSimulationResult(merged);
                             void saveCompletedSimulationHistory(merged);
                             updateContent();
@@ -7478,6 +7553,7 @@ function startSimulation(selectedPlayers) {
             activeMultiRunCancel = () => {
                 cancelled = true;
                 settled = true;
+                cancelPendingProgressBar();
                 cleanupPool();
             };
 

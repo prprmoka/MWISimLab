@@ -95,6 +95,16 @@ impl Interner {
             extra: RefCell::default(),
         }
     }
+    pub fn get(&self, name: &str) -> Option<u32> {
+        if let Some(&id) = self.base.ids.get(name) {
+            return Some(id);
+        }
+        self.extra
+            .borrow()
+            .ids
+            .get(name)
+            .map(|&id| self.base.names.len() as u32 + id)
+    }
     pub fn intern(&self, name: &str) -> u32 {
         if let Some(&id) = self.base.ids.get(name) {
             return id;
