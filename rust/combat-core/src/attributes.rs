@@ -138,7 +138,6 @@ struct BuffEntry {
     key_id: u32,
     exact_mask: u64,
     prefix_mask: u32,
-    unique_id: u32,
     type_id: u32,
     kind: Option<BuffKind>,
     buff: CombatBuff,
@@ -146,14 +145,17 @@ struct BuffEntry {
 
 impl BuffEntry {
     fn new(key: Rc<str>, buff: CombatBuff, strings: &crate::interner::Interner) -> Self {
+        let key_id = strings.intern(&key);
+        let (exact_mask, prefix_mask) = strings.buff_masks(key_id);
+        let type_id = strings.intern(&buff.type_hrid);
+        let kind = BuffKind::from_hrid(&buff.type_hrid);
         Self {
-            exact_mask: crate::buff_index::key_masks(strings.intern(&key), strings).0,
-            prefix_mask: crate::buff_index::key_masks(strings.intern(&key), strings).1,
-            key_id: strings.intern(&key),
-            unique_id: strings.intern(&buff.unique_hrid),
-            type_id: strings.intern(&buff.type_hrid),
             key,
-            kind: BuffKind::from_hrid(&buff.type_hrid),
+            key_id,
+            exact_mask,
+            prefix_mask,
+            type_id,
+            kind,
             buff,
         }
     }
@@ -335,12 +337,12 @@ impl CombatBuff {
 
 fn strongest_ability_buff<'a>(
     sources: &'a [(usize, CombatBuff)],
-    key: &str,
+    key: &Rc<str>,
     time: f64,
 ) -> Option<&'a CombatBuff> {
     let mut best: Option<&CombatBuff> = None;
     for (_, buff) in sources {
-        if buff.unique_hrid.as_ref() == key
+        if (Rc::ptr_eq(&buff.unique_hrid, key) || buff.unique_hrid == *key)
             && buff.start_time.unwrap_or_default() + buff.duration > time
             && best.is_none_or(|old| buff.strength() > old.strength())
         {
@@ -443,19 +445,22 @@ impl AttributeUnit {
         if let Some(entry) = self
             .buffs
             .iter_mut()
-            .find(|entry| entry.key == buff.unique_hrid)
+            .find(|entry| Rc::ptr_eq(&entry.key, &buff.unique_hrid) || entry.key == buff.unique_hrid)
         {
-            let type_id = self.strings.intern(&buff.type_hrid);
-            let unique_id = self.strings.intern(&buff.unique_hrid);
-            let mask_changed = entry.type_id != type_id || entry.unique_id != unique_id;
-            if entry.type_id != type_id {
-                self.stats_synced = false;
+            let same_type = Rc::ptr_eq(&entry.buff.type_hrid, &buff.type_hrid)
+                || entry.buff.type_hrid == buff.type_hrid;
+            let mut mask_changed = false;
+            if !same_type {
+                let type_id = self.strings.intern(&buff.type_hrid);
+                if entry.type_id != type_id {
+                    self.stats_synced = false;
+                    mask_changed = true;
+                }
+                entry.type_id = type_id;
+                entry.kind = BuffKind::from_hrid(&buff.type_hrid);
             }
             let changed = entry.buff.ratio_boost != buff.ratio_boost
                 || entry.buff.flat_boost != buff.flat_boost;
-            entry.kind = BuffKind::from_hrid(&buff.type_hrid);
-            entry.unique_id = unique_id;
-            entry.type_id = type_id;
             entry.buff = buff;
             (changed, mask_changed)
         } else {

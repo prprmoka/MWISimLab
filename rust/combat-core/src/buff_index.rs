@@ -65,12 +65,11 @@ pub fn query(key: &str, prefix: bool) -> (u64, u32) {
         )
     }
 }
-pub fn key_masks(key_id: u32, strings: &crate::interner::Interner) -> (u64, u32) {
-    let text = strings.text(key_id);
-    let exact = EXACT
-        .iter()
-        .position(|k| *k == &*text)
-        .map_or(0, |i| 1 << i);
+pub fn text_masks(text: &str) -> (u64, u32) {
+    if !text.starts_with("/buff_uniques/") {
+        return (0, 0);
+    }
+    let exact = EXACT.iter().position(|k| *k == text).map_or(0, |i| 1 << i);
     let mut prefix = 0;
     for (i, k) in PREFIX.iter().enumerate() {
         if text.starts_with(k) {

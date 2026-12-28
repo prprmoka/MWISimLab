@@ -24,6 +24,10 @@ impl CombatRng {
         // JS ToUint32; casting the growing f64 directly would saturate in Rust.
         self.bits = if self.state < 9_007_199_254_740_992.0 {
             self.bits.wrapping_add(0x6D2B79F5)
+        } else if self.state < 18_446_744_073_709_551_616.0 {
+            // Between 2^53 and 2^64, self.state is an exact non-negative integer;
+            // casting via u64 implements ToUint32 without calling libm fmod.
+            (self.state as u64) as u32
         } else {
             (self.state % 4_294_967_296.0) as u32
         };

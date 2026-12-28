@@ -1201,6 +1201,36 @@ impl EncounterRun {
         Ok(())
     }
     pub(crate) fn check_triggers(&mut self) -> Result<(), String> {
+        if self.full.is_some() {
+            // Fast path for simulations: players roster is fixed and monsters never carry consumables.
+            for _ in 0..10_000 {
+                let mut used = false;
+                let player_count = self.players.len();
+                for i in 0..player_count {
+                    let id = self.players[i];
+                    let (has_consumables, alive, stunned) = {
+                        let u = self.unit(id);
+                        (u.has_consumables, u.alive(), u.stunned)
+                    };
+                    if !has_consumables || !alive || stunned {
+                        continue;
+                    }
+                    for drink in [false, true] {
+                        let mut next = 0;
+                        while let Some(index) = self.next_triggered_item(id, drink, next)? {
+                            next = index + 1;
+                            if self.consume(id, drink, index)? {
+                                used = true;
+                            }
+                        }
+                    }
+                }
+                if !used {
+                    return Ok(());
+                }
+            }
+            return Err("Consumable triggers did not settle".into());
+        }
         let mut snapshot = std::mem::take(&mut self.trigger_snapshot);
         let result = self.check_triggers_with_snapshot(&mut snapshot);
         // Restore reusable storage on both success and evaluation errors.
@@ -1264,7 +1294,8 @@ impl EncounterRun {
             return Ok(None);
         }
         let items = if drink { &unit.drinks } else { &unit.food };
-        let stats = &unit.attributes.details.combat_stats;
+        let details = &unit.attributes.details;
+        let stats = &details.combat_stats;
         let cache = &unit.cooling[drink as usize];
         let revision = unit.attributes.revision;
         let food = stats.food_haste.to_bits();
@@ -1274,7 +1305,26 @@ impl EncounterRun {
                 return Ok(None);
             }
         }
+        let gate_stamp = [
+            revision,
+            food,
+            drinks,
+            details.current_hitpoints.to_bits(),
+            details.current_manapoints.to_bits(),
+            details.max_hitpoints.to_bits(),
+            details.max_manapoints.to_bits(),
+        ];
+        let gate_memo = &unit.gate_memo[drink as usize];
+        if from == 0 {
+            if let Some((memo_stamp, next_cd)) = gate_memo.get() {
+                if self.time < next_cd && memo_stamp == gate_stamp {
+                    return Ok(None);
+                }
+            }
+        }
         let mut earliest = f64::INFINITY;
+        let mut next_cd = f64::INFINITY;
+        let mut all_ready_gated = true;
         for (index, slot) in items.iter().enumerate().skip(from) {
             let Some(item) = slot else { continue };
             let haste = if item.is_food {
@@ -1285,6 +1335,7 @@ impl EncounterRun {
             let ready_at = item.ready_at(revision, haste);
             if ready_at > self.time {
                 earliest = earliest.min(ready_at);
+                next_cd = next_cd.min(ready_at);
                 continue;
             }
             // Ready items must be reconsidered even at the same timestamp.
@@ -1300,7 +1351,9 @@ impl EncounterRun {
                 }
                 .to_bits()
             });
-            if key.is_some() && item.rejected_value.get() == key {
+            if key.is_none() {
+                all_ready_gated = false;
+            } else if item.rejected_value.get() == key {
                 continue;
             }
             if self.should_trigger_ready(
@@ -1311,6 +1364,9 @@ impl EncounterRun {
                 item.triggers_infallible,
                 None,
             )? {
+                if from == 0 {
+                    gate_memo.set(None);
+                }
                 return Ok(Some(index));
             }
             if key.is_some() {
@@ -1318,8 +1374,15 @@ impl EncounterRun {
             }
         }
         // Suffix scans cannot establish a lower bound for earlier slots.
-        if from == 0 && earliest > self.time {
-            cache.set(Some((revision, food, drinks, earliest)));
+        if from == 0 {
+            if earliest > self.time {
+                cache.set(Some((revision, food, drinks, earliest)));
+                gate_memo.set(None);
+            } else if all_ready_gated && next_cd > self.time {
+                gate_memo.set(Some((gate_stamp, next_cd)));
+            } else {
+                gate_memo.set(None);
+            }
         }
         Ok(None)
     }

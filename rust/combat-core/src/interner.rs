@@ -19,6 +19,7 @@ pub const LABELS: &[&str] = &[
 #[derive(Default)]
 pub struct InternTable {
     names: Vec<Rc<str>>,
+    masks: Vec<(u64, u32)>,
     ids: FxHashMap<Rc<str>, u32>,
 }
 impl InternTable {
@@ -31,6 +32,7 @@ impl InternTable {
         }
         let id = self.names.len() as u32;
         let name: Rc<str> = name.into();
+        self.masks.push(crate::buff_index::text_masks(&name));
         self.names.push(name.clone());
         self.ids.insert(name, id);
         id
@@ -110,6 +112,14 @@ impl Interner {
             return id;
         }
         self.base.names.len() as u32 + self.extra.borrow_mut().intern(name)
+    }
+    pub fn buff_masks(&self, id: u32) -> (u64, u32) {
+        let i = id as usize;
+        if i < self.base.masks.len() {
+            self.base.masks[i]
+        } else {
+            self.extra.borrow().masks[i - self.base.masks.len()]
+        }
     }
     pub fn text(&self, id: u32) -> Rc<str> {
         let i = id as usize;
