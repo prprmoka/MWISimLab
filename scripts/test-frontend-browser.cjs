@@ -69,8 +69,9 @@ async function main() {
             };
         });
         await page.goto(base, { waitUntil: 'networkidle', timeout: 60000 });
-        await page.waitForFunction(() => window.testWorkers.length >= 2);
-        const urls = await page.evaluate(() => window.testWorkers.slice(0, 2).map(worker => worker.testUrl));
+        assert.equal(await page.evaluate(() => window.testWorkers.filter(w =>
+            /\/(rust|multi)-worker\.js$/.test(w.testUrl)).length), 0);
+        const urls = ['rust-worker.js', 'multi-worker.js'].map(name => new URL(name, base).href);
         async function run(request, batch = false, keep = false) {
             return page.evaluate(({ url, request, keep }) => new Promise((resolve, reject) => {
                 const worker = keep && window.testReusableWorker || new Worker(url);
@@ -79,6 +80,7 @@ async function main() {
                 const timer = setTimeout(() => { worker.terminate(); reject(Error('Frontend Worker timed out')); }, 120000);
                 worker.onerror = e => { clearTimeout(timer); worker.terminate(); reject(Error(e.message)); };
                 worker.onmessage = ({ data }) => {
+                    if (data.type === 'worker_ready') return;
                     if (data.type === 'simulation_progress') messages.push({progress:data.progress, samples:data.timeSeriesData?.timestamps.length || 0});
                     else {
                         clearTimeout(timer); if (!keep) worker.terminate();
@@ -222,13 +224,14 @@ async function main() {
         assert.equal(await message.textContent(), '');
         assert.equal(await page.locator('#startSimulationModal').isVisible(), false);
         report.checks.push({name:'missing player message keeps setup editable and clears on retry'});
-        const switchedPlayer = await page.evaluate(() => window.testWorkers[0].lastRequest.players[0]);
+        await page.waitForFunction(() => window.testWorkers.at(-1)?.lastRequest?.type === 'start_simulation');
+        const switchedPlayer = await page.evaluate(() => window.testWorkers.at(-1).lastRequest.players[0]);
         assert.equal(switchedPlayer.drinks[0].hrid, '/items/ultra_magic_coffee');
         assert.equal(switchedPlayer.equipment['/equipment_types/body'].hrid, '/items/anchorbound_plate_body_refined');
         assert.equal(switchedPlayer.equipment['/equipment_types/body'].enhancementLevel, 10);
-        await page.waitForFunction(()=>window.testWorkers[0].testMessages.some(m=>m.type==='simulation_result'),null,{timeout:120000});
+        await page.waitForFunction(()=>window.testWorkers.at(-1).testMessages.some(m=>m.type==='simulation_result'),null,{timeout:120000});
         await page.waitForFunction(()=>!document.querySelector('#buttonStartSimulation').disabled);
-        assert.equal(await page.evaluate(()=>window.testWorkers[0].testMessages.find(m=>m.type==='simulation_result').execution.engine),'rust-wasm-worker');
+        assert.equal(await page.evaluate(()=>window.testWorkers.at(-1).testMessages.find(m=>m.type==='simulation_result').execution.engine),'rust-wasm-worker');
         assert.equal(await page.locator('#buttonExportSimulationRecord').count(), 0);
         await page.waitForFunction(() => Number(document.getElementById('simulationHistoryCount').textContent) > 0);
         const historyRecords = await page.evaluate(() => new Promise((resolve, reject) => {
@@ -243,6 +246,7 @@ async function main() {
         }));
         assert.ok(historyRecords.length > 0);
         assert.ok(historyRecords[0].teamSnapshot);
+        await page.locator('#resultTabDrops').click();
         await page.waitForFunction(() => {
             const icon = document.querySelector('#simulationResultDrops .drop-inventory-tile svg');
             return icon && icon.getBBox().width > 0;
@@ -349,6 +353,7 @@ async function main() {
             || document.querySelector('#errorModal.show'), null, {timeout:30000});
         assert.equal(await temple.locator('#errorModal').isVisible(), false);
         await temple.locator('#simulationResultDrops [data-item-hrid="/items/constellation_chest"]').first().waitFor({state:'attached',timeout:5000});
+        await temple.locator('#resultTabDrops').click();
         const templeDrops = temple.locator('#simulationResultDrops');
         const chestCount = Number(await templeDrops.locator('button[data-item-hrid="/items/constellation_chest"]').getAttribute('data-quantity'));
         const purity = templeDrops.locator('button[data-item-hrid="/items/purity_rune"]');

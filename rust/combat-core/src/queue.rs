@@ -13,6 +13,8 @@ pub struct ProbeEvent {
 }
 
 pub trait TimedEvent {
+    // Only opt in when active IDs are unique. Probe inputs can contain duplicates.
+    const UNIQUE_IDS: bool = false;
     fn id(&self) -> u32;
     fn time(&self) -> f64;
     fn pending_attack_slot(&self) -> Option<usize> {
@@ -112,6 +114,11 @@ impl<T: TimedEvent> CompatEventQueue<T> {
         let Some(index) = self.heap.iter().position(|event| event.id() == id) else {
             return false;
         };
+        self.remove_at(index);
+        true
+    }
+
+    fn remove_at(&mut self, index: usize) {
         if index == 0 {
             self.pop();
         } else if index == self.heap.len() - 1 {
@@ -125,20 +132,29 @@ impl<T: TimedEvent> CompatEventQueue<T> {
             self.sort_up(index);
             self.sort_down(index);
         }
-        true
     }
 
     pub fn clear_matching(&mut self, predicate: impl Fn(&T) -> bool) -> bool {
-        let matches: smallvec::SmallVec<[u32; 16]> = self
+        // Remember positions only for this sweep. No index upkeep on push/pop.
+        // Each removal can displace later matches, so validate the hint before use.
+        let mut matches = self
             .heap
             .iter()
-            .filter(|event| predicate(event))
-            .map(|event| event.id())
-            .collect();
-        for id in &matches {
-            self.remove(*id);
+            .enumerate()
+            .filter(|(_, event)| predicate(event))
+            .map(|(index, event)| (index, event.id()));
+        let Some(first) = matches.next() else {
+            return false;
+        };
+        let rest: smallvec::SmallVec<[(usize, u32); 8]> = matches.collect();
+        for (index, id) in std::iter::once(first).chain(rest) {
+            if T::UNIQUE_IDS && self.heap.get(index).is_some_and(|e| e.id() == id) {
+                self.remove_at(index);
+            } else {
+                self.remove(id);
+            }
         }
-        !matches.is_empty()
+        true
     }
 
     fn sort_up(&mut self, mut index: usize) {
@@ -264,6 +280,54 @@ mod tests {
             source: id % 3,
             target: 0,
             hrid: "unit".into(),
+        }
+    }
+
+    #[test]
+    fn position_hints_match_ordered_removal_after_displacement() {
+        #[derive(Clone)]
+        struct Unique(ProbeEvent);
+        impl TimedEvent for Unique {
+            const UNIQUE_IDS: bool = true;
+            fn id(&self) -> u32 {
+                self.0.id
+            }
+            fn time(&self) -> f64 {
+                self.0.time
+            }
+            fn pending_attack_slot(&self) -> Option<usize> {
+                Some(self.0.source as usize)
+            }
+        }
+        for modulus in 1..=12 {
+            let mut expected = CompatEventQueue::default();
+            let mut actual = CompatEventQueue::default();
+            for i in 0..96 {
+                let e = Unique(event(i, ((i * 17) % 9) as f64));
+                expected.push(e.clone()).unwrap();
+                actual.push(e).unwrap();
+            }
+            for remainder in 0..modulus {
+                let ids: Vec<_> = expected
+                    .events()
+                    .iter()
+                    .map(|e| e.id())
+                    .filter(|id| id % modulus == remainder)
+                    .collect();
+                for &id in &ids {
+                    assert!(expected.remove(id));
+                }
+                assert_eq!(
+                    actual.clear_matching(|e| e.id() % modulus == remainder),
+                    !ids.is_empty()
+                );
+                assert!(actual
+                    .events()
+                    .iter()
+                    .map(|e| e.id())
+                    .eq(expected.events().iter().map(|e| e.id())));
+                assert_eq!(actual.pending_attacks, expected.pending_attacks);
+            }
         }
     }
 

@@ -4,6 +4,7 @@ module.exports = (env, argv = {}) => ({
   entry: {
     main: { import: './src/main.js', filename: 'bundle.js' },
     labyrinth: { import: './src/labyrinthWorker.js', filename: 'labyrinth-worker.js', publicPath: '', chunkLoading: 'import-scripts' },
+    multiWorker: { import: './src/multiWorker.js', filename: 'multi-worker.js', publicPath: '', chunkLoading: 'import-scripts' },
     rustWorker: { import: './src/rustWorker.js', filename: 'rust-worker.js', publicPath: '', chunkLoading: 'import-scripts' },
     triggerOptimizerWorker: { import: './src/triggerOptimizerWorker.js', filename: 'trigger-optimizer-worker.js', publicPath: '', chunkLoading: 'import-scripts' },
     triggerSearchWorker: { import: './src/triggerOptimizerSearchWorker.js', filename: 'trigger-search-worker.js', publicPath: '', chunkLoading: 'import-scripts' },
@@ -18,6 +19,9 @@ module.exports = (env, argv = {}) => ({
   },
   mode: argv.mode || 'development',
   module: { rules: [{ oneOf: [
+    // Keep the normalizer synchronous and Blob workers self-contained.
+    { test: /(?:item|ability)DetailMap\.json$/, issuer: /[\\/]combatEngineInput\.js$/,
+      type: 'json', use: path.resolve(__dirname, 'scripts/trigger-defaults-loader.cjs') },
     { test: /\.wasm$/, type: 'asset/resource' },
     { resourceQuery: /asset/, type: 'asset/resource' },
   ] }] },

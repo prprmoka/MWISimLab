@@ -5,7 +5,8 @@ const assert = require('node:assert/strict');
 const playwright = require(process.env.MWI_PLAYWRIGHT_PATH || 'playwright');
 const root = path.resolve(__dirname, '..');
 const calculator = process.env.MWI_LABYRINTH_SCRIPT;
-if (!calculator) throw Error('Set MWI_LABYRINTH_SCRIPT to the calculator userscript');
+const simulatorOnly = process.argv.includes('--simulator-only');
+if (!simulatorOnly && !calculator) throw Error('Set MWI_LABYRINTH_SCRIPT to the calculator userscript');
 
 async function main() {
     const dist = path.join(root, 'dist');
@@ -37,7 +38,7 @@ async function main() {
             };
         });
         await page.goto(base, { waitUntil: 'networkidle' });
-        await page.waitForFunction(() => window.testWorkers.length >= 2 && document.getElementById('labyrinthCombatDamageLevel'));
+        await page.waitForFunction(() => document.getElementById('labyrinthCombatDamageLevel'));
         assert.equal(await page.locator('#simAllLabyrinthsToggle').count(), 0);
         const player = { hrid: 'player1', staminaLevel: 190, intelligenceLevel: 190, attackLevel: 190, meleeLevel: 190, defenseLevel: 190, rangedLevel: 190, magicLevel: 190, equipment: {}, food: [], drinks: [], abilities: [], houseRooms: {}, achievements: {} };
         const importSet = { player: { ...player, equipment: [] }, food: { '/action_types/combat': [] }, drinks: { '/action_types/combat': [] }, abilities: Array.from({length: 5}, () => ({abilityHrid: '', level: 1})), triggerMap: {}, houseRooms: {}, achievements: {}, labyrinth: { labyrinthCombatDamageLevel: 7, labyrinthAttackSpeedLevel: 3, labyrinthCastSpeedLevel: 2, labyrinthCriticalRateLevel: 1, labyrinthExperienceLevel: 4 } };
@@ -61,6 +62,7 @@ async function main() {
             document.querySelectorAll('.player-checkbox').forEach(el => el.checked = el.id === 'player1');
             document.getElementById('buttonStartSimulation').click();
         });
+        await page.waitForFunction(() => window.testWorkers.some(w => w.sent.some(m => m.type === 'start_simulation')));
         const beforeRun = await page.evaluate(() => ({ invalid: [...document.querySelectorAll(':invalid')].map(e => [e.id, e.value]), sent: window.testWorkers.map(w => w.sent.length) }));
         assert.deepEqual(errors, []);
         assert.deepEqual(beforeRun.invalid, []);
@@ -106,6 +108,11 @@ async function main() {
         assert.equal(apiResults.first.successes, apiResults.standard.simResult.encounters);
         assert.equal(apiResults.first.successes, apiResults.second.successes);
         report.checks.push('Blob WASM API, reusable engine, same-seed frontend/API results');
+        if (simulatorOnly) {
+            assert.deepEqual(errors, []);
+            console.log(JSON.stringify(report, null, 2));
+            return;
+        }
         const game = await context.newPage();
         const gameErrors = []; game.on('pageerror', e => gameErrors.push(String(e)));
         await game.goto(`http://localhost:${port}/game-test`);

@@ -143,6 +143,7 @@ pub struct DotPayload {
     style: Option<u32>,
 }
 impl TimedEvent for CombatEvent {
+    const UNIQUE_IDS: bool = true;
     fn id(&self) -> u32 {
         self.id
     }

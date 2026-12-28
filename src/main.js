@@ -190,9 +190,10 @@ let buttonStartSimulation = document.getElementById("buttonStartSimulation");
 let buttonStopSimulation = document.getElementById("buttonStopSimulation");
 let progressbar = document.getElementById("simulationProgressBar");
 let simStartTime = 0;
-let worker = createRustWorker();
-let multiWorker = new Worker(new URL("multiWorker.js", import.meta.url));
-let workerPool = [];
+let worker = null;
+const createMultiWorker = () => new Worker(new URL("multi-worker.js", window.location.href));
+let multiWorker = null;
+const uploadWorkers = new Set();
 
 
 let player = new Player();
@@ -227,8 +228,6 @@ function waitForWorkerReady(targetWorker) {
     }
     return workerReadyPromises.get(targetWorker);
 }
-
-waitForWorkerReady(worker).catch(() => {});
 
 function postWhenWorkerReady(targetWorker, message, onError) {
     waitForWorkerReady(targetWorker)
@@ -7209,17 +7208,11 @@ function initSimulationControls() {
         if (worker) {
             worker.terminate();
         }
-        worker = createRustWorker();
-        waitForWorkerReady(worker).catch(() => {});
-
-        if (multiWorker) {
-            multiWorker.terminate();
-        }
-        multiWorker = new Worker(new URL("multiWorker.js", import.meta.url));
-
-        for (let worker of workerPool) {
-            worker.worker.terminate();
-        }
+        worker = null;
+        multiWorker?.terminate();
+        multiWorker = null;
+        for (const task of uploadWorkers) task.terminate();
+        uploadWorkers.clear();
 
         buttonStartSimulation.disabled = false;
         buttonStopSimulation.style.display = 'none';
@@ -7358,17 +7351,17 @@ function startSimulation(selectedPlayers) {
                 buttonStopSimulation.style.display = "none";
                 showErrorModal(String(err?.message || err));
             };
-            const isNewWorker = !worker;
-            if (!worker) {
-                worker = createRustWorker();
-            }
-            worker.onmessage = onWorkerMessage;
-            worker.onerror = (err) => handleSingleError(err?.message || "Simulation worker failed");
-            if (isNewWorker || workerReadyPromises.has(worker)) {
-                postWhenWorkerReady(worker, workerMessage, handleSingleError);
-            } else {
-                worker.postMessage(workerMessage);
-            }
+            const active = worker ??= createRustWorker();
+            const fail = (err) => {
+                if (worker !== active) return;
+                active.terminate();
+                worker = null;
+                handleSingleError(err?.message || "Simulation worker failed");
+            };
+            active.onmessage = onWorkerMessage;
+            active.onerror = fail;
+            active.onmessageerror = fail;
+            postWhenWorkerReady(active, workerMessage, fail);
         } else {
             if (activeMultiRunCancel) {
                 activeMultiRunCancel();
@@ -7546,10 +7539,43 @@ function startSimulation(selectedPlayers) {
         };
         simStartTime = Date.now();
         if (!multiWorker) {
-            multiWorker = new Worker(new URL("multiWorker.js", import.meta.url));
+            multiWorker = createMultiWorker();
         }
+        multiWorker.onerror = multiWorker.onmessageerror = (err) => {
+            if (err.currentTarget !== multiWorker) return;
+            multiWorker.terminate();
+            multiWorker = null;
+            onMultiWorkerMessage({ data: { type: "simulation_error", error: err.message || "Simulation worker failed" } });
+        };
         multiWorker.onmessage = onMultiWorkerMessage;
         multiWorker.postMessage(workerMessage);
+    }
+}
+
+// Imported jobs own their worker until the first terminal message or cancellation.
+function dispatchUpload(message) {
+    const all = message.type === "start_simulation_all_zones";
+    const task = all ? createMultiWorker() : createRustWorker();
+    uploadWorkers.add(task);
+    const release = () => {
+        if (uploadWorkers.delete(task)) task.terminate();
+    };
+    const fail = (err) => {
+        if (!uploadWorkers.has(task)) return;
+        release();
+        console.error(err);
+    };
+    task.onerror = task.onmessageerror = fail;
+    task.onmessage = (event) => {
+        if (!uploadWorkers.has(task)) return;
+        const type = event.data.type;
+        if (type === "simulation_error" || type === "simulation_result" || type === "simulation_result_allZones") release();
+        (all ? onMultiWorkerMessage : onWorkerMessage)(event);
+    };
+    if (all) {
+        try { task.postMessage(message); } catch (err) { fail(err); }
+    } else {
+        postWhenWorkerReady(task, message, fail);
     }
 }
 
@@ -7652,13 +7678,7 @@ document.getElementById("buttonUploadJSONSimulate").addEventListener("click", (e
                         simulationTimeLimit: simulationTimeLimit,
                         extra : extra
                     };
-                    const worker = createRustWorker();
-                    worker.onmessage = mainWorkerOnMessage;
-                    postWhenWorkerReady(worker, workerMessage, (err) => console.error(err));
-                    workerPool.push({
-                        workerId: workerMessage.workerId,
-                        worker: worker,
-                    });
+                    dispatchUpload(workerMessage);
                 } else {
                     let difficultyTier = jsonData.difficultyTier || 0;
                     let workerMessage = {
@@ -7670,13 +7690,7 @@ document.getElementById("buttonUploadJSONSimulate").addEventListener("click", (e
                         simulationTimeLimit: simulationTimeLimit,
                         extra : extra
                     };
-                    const worker = createRustWorker();
-                    worker.onmessage = mainWorkerOnMessage;
-                    postWhenWorkerReady(worker, workerMessage, (err) => console.error(err));
-                    workerPool.push({
-                        workerId: workerMessage.workerId,
-                        worker: worker,
-                    });
+                    dispatchUpload(workerMessage);
                 }
             }
             showMessage(i18next.t("common:messages.taskCreated"), "success");
