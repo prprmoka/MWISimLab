@@ -27,6 +27,8 @@ pub struct RuntimeUnit {
     pub fortify_stacks: u32,
     pub fortify_until: f64,
     pub has_consumables: bool,
+    // Per category: attribute revision, both haste values and earliest ready time.
+    pub(crate) cooling: [std::cell::Cell<Option<(u64, u64, u64, f64)>>; 2],
     pub tier: f64,
     pub enrage_time: f64,
     pub experience_rate: f64,
@@ -150,6 +152,7 @@ impl RuntimeUnit {
             enrage_time,
             experience_rate: 0.0,
             abilities,
+            cooling: Default::default(),
             has_consumables: food.iter().chain(&drinks).any(Option::is_some),
             food,
             drinks,
@@ -200,6 +203,7 @@ impl RuntimeUnit {
             self.step(&AttributeStep::Start, data)?;
         }
         self.step(&AttributeStep::Reset { time }, data)?;
+        self.cooling = Default::default();
         if time == 0.0 || !self.player {
             for item in self.food.iter_mut().chain(&mut self.drinks).flatten() {
                 item.last_used = NEVER_USED;
@@ -385,6 +389,7 @@ impl MonsterTemplate {
             overkill_damage: 0.0,
             fortify_stacks: 0,
             fortify_until: 0.0,
+            cooling: Default::default(),
             has_consumables: false,
             tier: self.tier,
             enrage_time: self.enrage_time,

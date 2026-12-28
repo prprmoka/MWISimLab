@@ -223,7 +223,22 @@ impl EncounterRun {
         self.check_triggers()?;
         self.start_attacks()
     }
+    /// Native lite consumers do not read resource breakdowns. Enable before advancing.
+    /// The resulting summary is incomplete and must not be used for full reports.
+    pub fn enable_search_lite(&mut self) {
+        self.search_lite = true;
+    }
+
     pub(crate) fn emit(&mut self, op: ResultOp) {
+        if self.search_lite
+            && !self.tracing
+            && matches!(
+                op,
+                ResultOp::Consume(..) | ResultOp::Hp(..) | ResultOp::Mp(..) | ResultOp::HpSpent(..)
+            )
+        {
+            return;
+        }
         if let Some(full) = &mut self.full {
             full.result.apply(op, &self.units, self.time);
         }
@@ -395,8 +410,7 @@ impl serde::Serialize for SimulationSummary<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn probe_views_and_repeated_results_share_writer_without_mutating_bosses() {
+    fn run_with_results() -> EncounterRun {
         let mut run = crate::encounter::tests::test_run();
         let zone_data=DefinitionSet::parse(&json!({"schemaVersion":1,"sourceSha256":"z","definitions":{"actionDetailMap":{"zone":{"combatZoneInfo":{"isDungeon":false,"fightInfo":{"bossSpawns":[{"combatMonsterHrid":"boss"}]}}}},"abilityDetailMap":{},"itemDetailMap":{},"combatMonsterDetailMap":{}}}).to_string(),"z").unwrap();
         let zone = ZoneState::new(
@@ -425,6 +439,33 @@ mod tests {
             logs: Default::default(),
             visualization: true,
         });
+        run
+    }
+
+    #[test]
+    fn native_lite_skips_resource_totals_but_counts_encounters() {
+        let summary = |lite: bool| {
+            let mut run = run_with_results();
+            run.tracing = false;
+            if lite {
+                run.enable_search_lite();
+            }
+            let id = run.players[0];
+            run.emit(ResultOp::Hp(id, 3, 2.0));
+            run.emit(ResultOp::Encounter);
+            run.time = run.case.time_limit;
+            serde_json::from_str::<Value>(&run.into_simulation_summary().unwrap()).unwrap()
+        };
+        let mut full = summary(false);
+        let mut lite = summary(true);
+        let take_hp = |summary: &mut Value| summary["result"]["hitpointsGained"].take();
+        assert_ne!(take_hp(&mut full), take_hp(&mut lite));
+        assert_eq!(full, lite);
+    }
+
+    #[test]
+    fn probe_views_and_repeated_results_share_writer_without_mutating_bosses() {
+        let mut run = run_with_results();
         assert!(run.simulation_result().is_err());
         assert!(
             serde_json::to_string(&run.simulation_time_series().unwrap())

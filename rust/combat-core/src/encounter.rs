@@ -433,6 +433,7 @@ pub struct EncounterRun {
     pub(crate) operations: Vec<Value>,
     pub(crate) max_enrage: f64,
     rating_powers: combat_math::RatingPowers,
+    pub(crate) search_lite: bool,
     trigger_snapshot: Vec<UnitId>,
     blaze: Ability,
     bloom: Ability,
@@ -509,6 +510,7 @@ impl EncounterRun {
             operations: vec![],
             max_enrage: 0.0,
             rating_powers: combat_math::RatingPowers::default(),
+            search_lite: false,
             trigger_snapshot: Vec::new(),
             blaze: Ability::proc("blaze"),
             bloom: Ability::proc("bloom"),
@@ -1224,6 +1226,16 @@ impl EncounterRun {
         }
         let items = if drink { &unit.drinks } else { &unit.food };
         let stats = &unit.attributes.details.combat_stats;
+        let cache = &unit.cooling[drink as usize];
+        let revision = unit.attributes.revision;
+        let food = stats.food_haste.to_bits();
+        let drinks = stats.drink_concentration.to_bits();
+        if let Some((rev, f, d, until)) = cache.get() {
+            if self.time < until && rev == revision && f == food && d == drinks {
+                return Ok(None);
+            }
+        }
+        let mut earliest = f64::INFINITY;
         for (index, slot) in items.iter().enumerate().skip(from) {
             let Some(item) = slot else { continue };
             let haste = if item.is_food {
@@ -1231,7 +1243,13 @@ impl EncounterRun {
             } else {
                 stats.drink_concentration
             };
-            let ready_at = item.ready_at(unit.attributes.revision, haste);
+            let ready_at = item.ready_at(revision, haste);
+            if ready_at > self.time {
+                earliest = earliest.min(ready_at);
+                continue;
+            }
+            // Ready items must be reconsidered even at the same timestamp.
+            earliest = f64::NEG_INFINITY;
             if self.should_trigger_ready(
                 id,
                 ready_at,
@@ -1242,6 +1260,10 @@ impl EncounterRun {
             )? {
                 return Ok(Some(index));
             }
+        }
+        // Suffix scans cannot establish a lower bound for earlier slots.
+        if from == 0 && earliest > self.time {
+            cache.set(Some((revision, food, drinks, earliest)));
         }
         Ok(None)
     }
@@ -1265,6 +1287,7 @@ impl EncounterRun {
             .definition();
         let time = self.time;
         let unit = self.unit_mut(id);
+        unit.cooling[drink as usize].set(None);
         (if drink {
             &mut unit.drinks
         } else {
@@ -3061,6 +3084,19 @@ pub(crate) mod tests {
                 run.unit(id).food[0].as_ref().unwrap().last_used,
                 if food { 0.0 } else { 15.0 }
             );
+            if food {
+                // Cached until t=20. An earlier haste change invalidates the bound
+                // even if the revision is unchanged. Equality must allow use.
+                assert_eq!(run.unit(id).cooling[0].get().unwrap().3, 20.0);
+                assert_eq!(run.next_triggered_item(id, false, 0).unwrap(), None);
+                run.unit_mut(id).attributes.details.combat_stats.food_haste = 3.0;
+                assert_eq!(run.next_triggered_item(id, false, 0).unwrap(), Some(0));
+                run.unit_mut(id).attributes.details.combat_stats.food_haste = 1.0;
+                run.time = 20.0;
+                assert_eq!(run.next_triggered_item(id, false, 0).unwrap(), Some(0));
+                run.consume(id, false, 0).unwrap();
+                assert!(run.unit(id).cooling[0].get().is_none());
+            }
 
             let mut run = test_run();
             let id = run.players[0];

@@ -175,6 +175,9 @@ pub fn run_job(state: &mut WorkerState, job: &Job) -> Value {
         Ok(run) => run,
         Err(message) => return error_entry(job, "simulation_error", &message),
     };
+    if job.lite {
+        run.enable_search_lite();
+    }
     loop {
         if job.cancel.load(Ordering::Relaxed) {
             return cancelled_entry(job);
