@@ -1058,10 +1058,17 @@ impl EncounterRun {
             return Ok(true);
         }
         let (allies, enemies) = self.side_refs(id);
-        let target = self.first_target(enemies);
+        // Only Target reads the first enemy, including in can_upgrade_buff.
+        // Cache absence as well as presence within this read-only evaluation.
+        let mut first = None;
         let mut active = true;
         // The original loop evaluates all trigger conditions even after one fails.
         for trigger in triggers {
+            let target = if trigger.dependency == TriggerDependency::Target {
+                *first.get_or_insert_with(|| self.first_target(enemies))
+            } else {
+                None
+            };
             if !self.trigger(trigger, id, target, allies, enemies)? {
                 if cast.is_some_and(|a| self.can_upgrade_buff(id, target, a, trigger)) {
                     continue;
@@ -1250,6 +1257,20 @@ impl EncounterRun {
             }
             // Ready items must be reconsidered even at the same timestamp.
             earliest = f64::NEG_INFINITY;
+            let key = item.resource_gate.map(|condition| {
+                let d = &unit.attributes.details;
+                match condition {
+                    TriggerCondition::CurrentHp => d.current_hitpoints,
+                    TriggerCondition::CurrentMp => d.current_manapoints,
+                    TriggerCondition::MissingHp => d.max_hitpoints - d.current_hitpoints,
+                    TriggerCondition::MissingMp => d.max_manapoints - d.current_manapoints,
+                    _ => unreachable!(),
+                }
+                .to_bits()
+            });
+            if key.is_some() && item.rejected_value.get() == key {
+                continue;
+            }
             if self.should_trigger_ready(
                 id,
                 ready_at,
@@ -1259,6 +1280,9 @@ impl EncounterRun {
                 None,
             )? {
                 return Ok(Some(index));
+            }
+            if key.is_some() {
+                item.rejected_value.set(key);
             }
         }
         // Suffix scans cannot establish a lower bound for earlier slots.
@@ -3006,6 +3030,53 @@ pub(crate) mod tests {
             )
             .unwrap_err()
             .contains("Unknown trigger comparator"));
+    }
+
+    #[test]
+    fn resource_gate_rechecks_changed_values_at_the_same_timestamp() {
+        let mut run = test_run();
+        let id = run.players[0];
+        let make = |dependency, condition| {
+            Consumable::from_definition(
+                crate::actions::ConsumableDef {
+                    hrid: "test".into(),
+                    hid: 0,
+                    is_food: true,
+                    is_drink: false,
+                    cooldown: 1.0,
+                    hp: 0.0,
+                    mp: 0.0,
+                    recovery: 0.0,
+                    buffs: vec![],
+                    triggers: vec![test_trigger(dependency, condition, "greater_than_equal")],
+                    triggers_infallible: true,
+                },
+                -100.0,
+            )
+        };
+        assert!(make("targeted_enemy", "current_hp").resource_gate.is_none());
+        assert!(make("self", "unknown").resource_gate.is_none());
+        for condition in ["current_hp", "current_mp", "missing_hp", "missing_mp"] {
+            let unit = run.unit_mut(id);
+            unit.food = vec![Some(make("self", condition))];
+            let d = &mut unit.attributes.details;
+            d.current_hitpoints = 10.0;
+            d.current_manapoints = 10.0;
+            d.max_hitpoints = 20.0;
+            d.max_manapoints = 20.0;
+            assert_eq!(run.next_triggered_item(id, false, 0).unwrap(), None);
+            let item = run.unit(id).food[0].as_ref().unwrap();
+            assert_eq!(item.rejected_value.get(), Some(10.0_f64.to_bits()));
+            assert_eq!(run.next_triggered_item(id, false, 0).unwrap(), None);
+            let d = &mut run.unit_mut(id).attributes.details;
+            match condition {
+                "current_hp" => d.current_hitpoints = 1e9,
+                "current_mp" => d.current_manapoints = 1e9,
+                "missing_hp" => d.max_hitpoints = 1e9 + 10.0,
+                _ => d.max_manapoints = 1e9 + 10.0,
+            }
+            assert_eq!(run.next_triggered_item(id, false, 0).unwrap(), Some(0));
+        }
     }
 
     #[test]

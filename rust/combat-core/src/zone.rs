@@ -99,6 +99,7 @@ impl RandomSpawns {
         Ok(selected)
     }
 }
+#[derive(Clone)]
 pub struct ZoneState {
     pub input: ZoneInput,
     pub dungeon: bool,
@@ -106,8 +107,11 @@ pub struct ZoneState {
     pub completed: u32,
     pub failed: u32,
     pub max_waves: u32,
-    pub fight: Value,
-    pub waves: Value,
+    pub fight: std::rc::Rc<Value>,
+    pub waves: std::rc::Rc<Value>,
+    spawns: std::rc::Rc<SpawnTable>,
+}
+struct SpawnTable {
     fixed: rustc_hash::FxHashMap<u32, Vec<MonsterSpawn>>,
     bosses: Option<Vec<MonsterSpawn>>,
     random: Vec<(u32, RandomSpawns)>,
@@ -115,6 +119,13 @@ pub struct ZoneState {
 }
 impl ZoneState {
     pub fn new(input: ZoneInput, data: &DefinitionSet) -> Result<Self, String> {
+        if let Some(zone) = data.last_zone.borrow().as_ref() {
+            if zone.input.hrid == input.hrid
+                && zone.input.difficulty_tier.to_bits() == input.difficulty_tier.to_bits()
+            {
+                return Ok(zone.clone());
+            }
+        }
         let value = definition(data, "actionDetailMap", &input.hrid)?;
         let info = &value["combatZoneInfo"];
         if !info.is_object() || !input.difficulty_tier.is_finite() || input.difficulty_tier < 0.0 {
@@ -145,22 +156,26 @@ impl ZoneState {
                 )
             })
             .collect();
-        Ok(Self {
+        let zone = Self {
             dungeon: info["isDungeon"].as_bool().unwrap_or(false),
             killed: 1,
             completed: 0,
             failed: 0,
             max_waves: number(waves, "maxWaves") as u32,
-            fixed,
-            bosses: fight["bossSpawns"]
-                .as_array()
-                .map(|a| a.iter().map(|v| MonsterSpawn::new(v, tier)).collect()),
-            normal: RandomSpawns::new(&fight["randomSpawnInfo"], tier),
-            random,
+            spawns: std::rc::Rc::new(SpawnTable {
+                fixed,
+                bosses: fight["bossSpawns"]
+                    .as_array()
+                    .map(|a| a.iter().map(|v| MonsterSpawn::new(v, tier)).collect()),
+                normal: RandomSpawns::new(&fight["randomSpawnInfo"], tier),
+                random,
+            }),
             input,
-            fight: fight.clone(),
-            waves: waves.clone(),
-        })
+            fight: std::rc::Rc::new(fight.clone()),
+            waves: std::rc::Rc::new(waves.clone()),
+        };
+        data.last_zone.replace(Some(zone.clone()));
+        Ok(zone)
     }
     pub fn fail(&mut self) {
         self.failed += 1;
@@ -170,11 +185,12 @@ impl ZoneState {
         json!({"encountersKilled":self.killed,"dungeonsCompleted":self.completed,"dungeonsFailed":self.failed})
     }
     fn random_wave(&self) -> Result<&RandomSpawns, String> {
-        let last = self.random.last().ok_or("No random dungeon wave")?;
+        let last = self.spawns.random.last().ok_or("No random dungeon wave")?;
         if self.killed > last.0 {
             return Ok(&last.1);
         }
-        self.random
+        self.spawns
+            .random
             .windows(2)
             .find(|pair| self.killed >= pair[0].0 && self.killed <= pair[1].0)
             .map(|pair| &pair[0].1)
@@ -186,10 +202,10 @@ impl ZoneState {
                 self.completed += 1;
                 self.killed = 1;
             }
-            self.fixed.get(&self.killed)
-        } else if self.killed == 10 && self.bosses.is_some() {
+            self.spawns.fixed.get(&self.killed)
+        } else if self.killed == 10 && self.spawns.bosses.is_some() {
             self.killed = 0;
-            self.bosses.as_ref()
+            self.spawns.bosses.as_ref()
         } else {
             None
         };
@@ -198,7 +214,7 @@ impl ZoneState {
         } else if self.dungeon {
             self.random_wave()?.sample(rng)?
         } else {
-            self.normal.sample(rng)?
+            self.spawns.normal.sample(rng)?
         };
         self.killed += 1;
         Ok(spawns)
@@ -210,6 +226,33 @@ mod tests {
     fn data(info: Value) -> DefinitionSet {
         DefinitionSet::parse(&json!({"schemaVersion":1,"sourceSha256":"test","definitions":{"actionDetailMap":{"zone":{"combatZoneInfo":info}},"abilityDetailMap":{},"itemDetailMap":{},"combatMonsterDetailMap":{}}}).to_string(),"test").unwrap()
     }
+    #[test]
+    fn zone_cache_is_scoped_to_data_and_tier_and_resets_progress() {
+        let definitions = data(json!({"isDungeon":true}));
+        let input = ZoneInput {
+            hrid: "zone".into(),
+            difficulty_tier: 0.0,
+        };
+        let mut first = ZoneState::new(input.clone(), &definitions).unwrap();
+        first.fail();
+        first.completed = 7;
+        first.killed = 8;
+        let next = ZoneState::new(input.clone(), &definitions).unwrap();
+        assert!(std::rc::Rc::ptr_eq(&first.spawns, &next.spawns));
+        assert_eq!((next.killed, next.completed, next.failed), (1, 0, 0));
+        let other = ZoneState::new(input.clone(), &data(json!({"isDungeon":false}))).unwrap();
+        assert!(!other.dungeon);
+        let tier = ZoneState::new(
+            ZoneInput {
+                difficulty_tier: 1.0,
+                ..input
+            },
+            &definitions,
+        )
+        .unwrap();
+        assert!(!std::rc::Rc::ptr_eq(&first.spawns, &tier.spawns));
+    }
+
     #[test]
     fn dungeon_windows_keep_closed_upper_bound_and_lazy_errors() {
         let spawn = |n| json!({"spawns":[{"combatMonsterHrid":format!("m{n}"),"rate":1,"strength":1}],"maxSpawnCount":1,"maxTotalStrength":1});

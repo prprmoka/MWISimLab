@@ -691,6 +691,9 @@ pub struct ConsumableDef {
 }
 #[derive(Clone)]
 pub struct Consumable {
+    // Only single, infallible self-resource conditions can reuse a negative result.
+    pub(crate) resource_gate: Option<TriggerCondition>,
+    pub(crate) rejected_value: std::cell::Cell<Option<u64>>,
     ready_cache: std::cell::Cell<Option<(u64, u64, u64, f64)>>,
     definition: Rc<ConsumableDef>,
     pub last_used: f64,
@@ -725,10 +728,28 @@ impl Consumable {
     #[cfg(test)]
     pub(crate) fn definition_mut(&mut self) -> &mut ConsumableDef {
         self.ready_cache.set(None);
+        self.resource_gate = None;
+        self.rejected_value.set(None);
         Rc::make_mut(&mut self.definition)
     }
     pub(crate) fn from_definition(def: ConsumableDef, last_used: f64) -> Self {
         Self {
+            resource_gate: match def.triggers.as_slice() {
+                [t] if t.guaranteed_infallible
+                    && t.dependency == TriggerDependency::SelfUnit
+                    && matches!(
+                        t.condition,
+                        TriggerCondition::CurrentHp
+                            | TriggerCondition::CurrentMp
+                            | TriggerCondition::MissingHp
+                            | TriggerCondition::MissingMp
+                    ) =>
+                {
+                    Some(t.condition)
+                }
+                _ => None,
+            },
+            rejected_value: std::cell::Cell::new(None),
             ready_cache: std::cell::Cell::new(None),
             definition: Rc::new(def),
             last_used,

@@ -12,6 +12,8 @@ struct DataEnvelope {
 }
 
 pub struct DefinitionSet {
+    // One immutable spawn template per data set. Live and test definitions never mix.
+    pub(crate) last_zone: std::cell::RefCell<Option<crate::zone::ZoneState>>,
     pub(crate) strings: std::rc::Rc<crate::interner::InternTable>,
     source_hash: String,
     test_server: bool,
@@ -43,6 +45,7 @@ impl DefinitionSet {
             }
         }
         Ok(Self {
+            last_zone: Default::default(),
             strings: crate::interner::InternTable::definitions(&envelope.definitions),
             source_hash: envelope.source_sha256,
             test_server: envelope.test_server,
