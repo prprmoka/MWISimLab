@@ -2065,7 +2065,7 @@ export function initJigsOptimizer({
         if (typeof fetchMarketPrices !== "function") return;
         btnRefreshPrices.disabled = true;
         try {
-            await fetchMarketPrices();
+            await fetchMarketPrices({ force: true });
         } finally {
             btnRefreshPrices.disabled = false;
             invalidateMetricsCache();

@@ -47,7 +47,12 @@ export function normalizeCharacterInput(raw, hrid = 'player1') {
         ? raw.houseRooms.map(room => [room.hrid, finite(room.level, 'house room level')])
         : Object.entries(raw.houseRooms ?? {}).map(([hrid, level]) => [hrid, finite(level, 'house room level')]);
     const achievementValues = raw.achievements?.achievements ?? raw.achievements ?? {};
-    return { ...(raw.talismans || raw.characterTalismans || raw.player?.talismans ? { talismans: normalizeTalismans(raw) } : {}), inputVersion: COMBAT_INPUT_VERSION, kind: 'player', hrid, levels: levels.map(level => finite(player[`${level}Level`], `${level}Level`)), equipment,
+    const hasTalismans = Boolean(
+        raw.talismans || raw.characterTalismans || raw.slottedTalismans ||
+        raw.profileTalismans || raw.loginTalismans || raw.characterTalismanMap ||
+        raw.player?.talismans || raw.player?.slottedTalismans || raw.player?.characterTalismans
+    );
+    return { ...(hasTalismans ? { talismans: normalizeTalismans(raw) } : {}), inputVersion: COMBAT_INPUT_VERSION, kind: 'player', hrid, levels: levels.map(level => finite(player[`${level}Level`], `${level}Level`)), equipment,
         houseRooms: houseRooms.filter(([, level]) => level > 0), achievements: Object.fromEntries(Object.entries(achievementValues).map(([key, value]) => [key, Boolean(value) && value != false])),
         shrines: shrineKeys.map(key => shrines[key]), guildBuffs: guildBuffs
             .filter(buff => typeof buff?.typeHrid === 'string' && buff.typeHrid.startsWith('/buff_types/') && !isKnownGuildCombatShrineBuffType(buff.typeHrid))

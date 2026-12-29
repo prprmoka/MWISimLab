@@ -2,7 +2,7 @@
 // @name         MWI Combat Simulator Bridge (c1 Enhanced)
 // @name:zh-CN   MWI 战斗模拟器桥接脚本 (c1 增强版)
 // @namespace    https://github.com/c12597259/MWICombatSimulatorTest
-// @version      2.1.6
+// @version      2.1.7
 // @description  Lightweight zero-lag read-only bridge that captures MWI character, party, teammate profiles, talismans, and combat shrines via filtered WebSocket hooks (compatible with MWITools cache).
 // @description:zh-CN 轻量零卡顿只读桥接脚本：通过消息类型预过滤监听 WebSocket，捕获自身/队伍/队友资料/符石/战斗神龛（并兼容 MWITools 缓存），供本战斗模拟器一键导入。
 // @match        https://www.milkywayidle.com/*
@@ -254,20 +254,84 @@
         return out;
     }
 
+    function normalizeLocationKey(rawKey) {
+        if (typeof rawKey !== "string" || !rawKey) return "";
+        if (rawKey.startsWith("/item_locations/")) return rawKey;
+        if (rawKey.startsWith("/equipment_types/")) return rawKey.replace("/equipment_types/", "/item_locations/");
+        return "";
+    }
+
     function slimEquipmentList(items) {
         const out = [];
         if (!items) return out;
-        const list = Array.isArray(items) ? items : Object.values(items);
-        for (const item of list) {
-            if (!item || !item.itemLocationHrid || !item.itemHrid) continue;
-            if (item.itemLocationHrid.includes("/item_locations/inventory")) continue;
+        const entries = Array.isArray(items)
+            ? items.map((item) => ["", item])
+            : Object.entries(items);
+        for (const [key, item] of entries) {
+            if (!item || !item.itemHrid) continue;
+            const loc = item.itemLocationHrid || normalizeLocationKey(key);
+            if (!loc || loc.includes("/item_locations/inventory")) continue;
             out.push({
-                itemLocationHrid: item.itemLocationHrid,
+                itemLocationHrid: loc,
                 itemHrid: item.itemHrid,
                 enhancementLevel: item.enhancementLevel ?? 0,
             });
         }
         return out;
+    }
+
+    function sanitizeTalismanEntry(t, fallbackSlot = null) {
+        if (!t || typeof t !== "object" || Array.isArray(t)) return null;
+        const talismanTypeHrid =
+            typeof t.talismanTypeHrid === "string" && t.talismanTypeHrid.startsWith("/talisman_types/")
+                ? t.talismanTypeHrid
+                : "/talisman_types/combat";
+        const slotNum = Number(fallbackSlot != null ? fallbackSlot : t.slotIndex ?? 0);
+        const slotIndex = Number.isInteger(slotNum) && slotNum >= 0 && slotNum <= 6 ? slotNum : 0;
+        const modifiers = [];
+        // Strictly read active modifiers only; ignore unconfirmed reroll pendingModifiers.
+        for (const m of Array.isArray(t.modifiers) ? t.modifiers : []) {
+            if (!m || typeof m.hrid !== "string" || !m.hrid.startsWith("/talisman_modifiers/")) continue;
+            const g = Number(m.grade ?? 1);
+            const grade = Number.isFinite(g) ? Math.max(1, Math.min(6, Math.floor(g))) : 1;
+            modifiers.push({ hrid: m.hrid, grade });
+            if (modifiers.length >= 8) break;
+        }
+        return {
+            ...(t.id != null ? { id: t.id } : {}),
+            talismanTypeHrid,
+            slotIndex,
+            modifiers,
+        };
+    }
+
+    function readRawTalismanList(obj) {
+        if (!obj || typeof obj !== "object") return [];
+        const src =
+            obj.talismans ??
+            obj.slottedTalismans ??
+            obj.characterTalismans ??
+            obj.characterTalismanMap ??
+            obj.characterTalismanDict;
+        if (Array.isArray(src)) return src;
+        if (src && typeof src === "object") return Object.values(src);
+        return [];
+    }
+
+    function extractSlottedCombatTalismans(source) {
+        const rawList = Array.isArray(source)
+            ? source
+            : source && typeof source === "object"
+            ? Object.values(source)
+            : [];
+        const combat = rawList
+            .map((t) => sanitizeTalismanEntry(t))
+            .filter((t) => t && t.talismanTypeHrid === "/talisman_types/combat");
+        const hasRawSlotIndex = rawList.some(
+            (t) => t && typeof t === "object" && t.slotIndex !== undefined && t.slotIndex !== null
+        );
+        if (!hasRawSlotIndex) return combat;
+        return combat.filter((t) => t.slotIndex >= 1 && t.slotIndex <= 3);
     }
 
     function slimConsumableSlots(slots) {
@@ -421,8 +485,15 @@
     }
 
     function applyTalismanDelta(existing, msg) {
-        const snapshot = msg.characterTalismans ?? msg.slottedTalismans;
-        if (Array.isArray(snapshot)) return snapshot;
+        const snapshot =
+            msg.characterTalismans ??
+            msg.slottedTalismans ??
+            (msg.characterTalismanMap && typeof msg.characterTalismanMap === "object"
+                ? Object.values(msg.characterTalismanMap)
+                : msg.characterTalismanDict && typeof msg.characterTalismanDict === "object"
+                ? Object.values(msg.characterTalismanDict)
+                : null);
+        if (Array.isArray(snapshot)) return snapshot.map((t) => sanitizeTalismanEntry(t)).filter(Boolean);
         const base = Array.isArray(existing) ? existing.slice() : [];
         const hasDelta = (Array.isArray(msg.deletedTalismanIds) && msg.deletedTalismanIds.length > 0) ||
             (Array.isArray(msg.endCharacterTalismans) && msg.endCharacterTalismans.length > 0);
@@ -430,7 +501,8 @@
         const byId = new Map(base.filter(Boolean).map((item) => [item.id ?? item, item]));
         for (const id of msg.deletedTalismanIds || []) byId.delete(id);
         for (const item of msg.endCharacterTalismans || []) {
-            if (item) byId.set(item.id ?? item, item);
+            const clean = sanitizeTalismanEntry(item);
+            if (clean) byId.set(clean.id ?? clean, clean);
         }
         return Array.from(byId.values());
     }
@@ -546,6 +618,57 @@
         return false;
     }
 
+    function tryCaptureTalismansFromReactState() {
+        try {
+            const selfChar = readJson(KEYS.CHAR, null);
+            if (!selfChar?.character || (Array.isArray(selfChar.talismans) && selfChar.talismans.length > 0)) {
+                return false;
+            }
+            const pageDoc = typeof document !== "undefined" ? document : null;
+            const root = pageDoc?.getElementById?.("root");
+            if (!root) return false;
+            const startKey = Object.keys(root).find(
+                (k) => k.startsWith("__reactContainer") || k.startsWith("__reactFiber")
+            );
+            if (!startKey) return false;
+            const queue = [root[startKey]];
+            const seen = new Set();
+            const pick = (obj) => {
+                if (!obj || typeof obj !== "object") return null;
+                const src = obj.characterTalismanDict ?? obj.characterTalismanMap ?? obj.characterTalismans;
+                if (src && typeof src === "object") {
+                    const list = Array.isArray(src) ? src : Object.values(src);
+                    if (list.length > 0) return list;
+                }
+                return null;
+            };
+            for (let i = 0; i < queue.length && seen.size < 2500; i++) {
+                const node = queue[i];
+                if (!node || seen.has(node)) continue;
+                seen.add(node);
+                for (const bag of [node.stateNode?.state, node.stateNode?.props, node.memoizedProps, node.memoizedState]) {
+                    const hit = pick(bag) || (bag?.memoizedState && pick(bag.memoizedState));
+                    if (hit) {
+                        const clean = hit.map((t) => sanitizeTalismanEntry(t)).filter(Boolean);
+                        if (clean.length > 0) {
+                            selfChar.talismans = clean;
+                            selfChar.updatedAt = Date.now();
+                            writeJson(KEYS.CHAR, selfChar);
+                            return true;
+                        }
+                    }
+                }
+                if (node.child) queue.push(node.child);
+                if (node.sibling) queue.push(node.sibling);
+                if (node.current) queue.push(node.current);
+                if (node.stateNode?.current) queue.push(node.stateNode.current);
+            }
+        } catch {
+            // read-only best-effort fallback
+        }
+        return false;
+    }
+
     function handleGameMessage(raw, msgType) {
         let msg;
         try {
@@ -586,7 +709,14 @@
                 triggerMap,
                 houseRooms: slimHouseRooms(msg.characterHouseRoomMap),
                 achievements: slimAchievements(msg.characterAchievements),
-                talismans: msg.characterTalismans ?? msg.slottedTalismans ?? [],
+                talismans: readRawTalismanList({
+                    characterTalismans: msg.characterTalismans,
+                    slottedTalismans: msg.slottedTalismans,
+                    characterTalismanMap: msg.characterTalismanMap,
+                    characterTalismanDict: msg.characterTalismanDict,
+                })
+                    .map((t) => sanitizeTalismanEntry(t))
+                    .filter(Boolean),
                 talismanCombatStats: msg.talismanCombatStats ?? null,
                 guildBuffs,
                 partyInfo: slimPartyInfo(msg.partyInfo),
@@ -635,7 +765,14 @@
                 houseRooms: slimHouseRooms(profile.characterHouseRoomMap),
                 achievements: slimAchievements(profile.characterAchievements),
                 guildBuffs: normalizeGuildBuffLevels(profile.guildBuffLevelMap ?? profile.characterGuildBuffLevelMap ?? profile.guildBuffs),
-                talismans: profile.slottedTalismans ?? profile.characterTalismans ?? [],
+                talismans: readRawTalismanList({
+                    slottedTalismans: profile.slottedTalismans,
+                    characterTalismans: profile.characterTalismans,
+                    characterTalismanMap: profile.characterTalismanMap,
+                    characterTalismanDict: profile.characterTalismanDict,
+                })
+                    .map((t) => sanitizeTalismanEntry(t))
+                    .filter(Boolean),
                 talismanCombatStats: profile.talismanCombatStats ?? null,
                 combatConsumables: Array.isArray(profile.combatConsumables)
                     ? profile.combatConsumables.filter((c) => c?.itemHrid).map((c) => ({ itemHrid: c.itemHrid }))
@@ -752,7 +889,11 @@
         installWebSocketHook();
         // MWI caches initClientData in localStorage/localStorageUtil and does not resend it on normal refreshes.
         let attempts = 0;
+        let talismanFallbackChecked = false;
         const pollClientData = () => {
+            if (!talismanFallbackChecked && tryCaptureTalismansFromReactState()) {
+                talismanFallbackChecked = true;
+            }
             if (tryCaptureClientDataFromGameCache()) return;
             if (++attempts < 10) setTimeout(pollClientData, 1000);
         };
@@ -762,6 +903,8 @@
             } else {
                 setTimeout(pollClientData, 500);
             }
+        } else {
+            setTimeout(tryCaptureTalismansFromReactState, 1500);
         }
         return;
     }
@@ -838,7 +981,7 @@
             food: { "/action_types/combat": food },
             drinks: { "/action_types/combat": drinks },
             triggerMap,
-            talismans: charData.talismans ?? charData.characterTalismans ?? charData.slottedTalismans ?? [],
+            talismans: extractSlottedCombatTalismans(readRawTalismanList(charData)),
             guildCombatBuffLevels: guildBuffs,
             guildBuffs,
         };
@@ -902,7 +1045,9 @@
             food: { "/action_types/combat": food },
             drinks: { "/action_types/combat": drinks },
             triggerMap,
-            talismans: profile.talismans ?? p.slottedTalismans ?? p.characterTalismans ?? [],
+            talismans: extractSlottedCombatTalismans(
+                readRawTalismanList(profile).length > 0 ? readRawTalismanList(profile) : readRawTalismanList(p)
+            ),
             guildCombatBuffLevels: guildBuffs,
             guildBuffs,
         };
@@ -1052,7 +1197,7 @@
         };
     }
 
-    const BRIDGE_VERSION = "2.1.6";
+    const BRIDGE_VERSION = "2.1.7";
     const BRIDGE_EVENTS = {
         READY: "mwi-sim-bridge-ready",
         PING: "mwi-sim-bridge-ping",

@@ -61,6 +61,73 @@ test("fetchPrices coalesces concurrent calls and hydrateCachedPrices uses 0 netw
     }
 });
 
+test("fetchPrices skips network while within 1h server timestamp/Expires TTL and refreshes on expiry or force", async () => {
+    const store = new Map();
+    const prevLS = globalThis.localStorage;
+    globalThis.localStorage = {
+        getItem: (k) => (store.has(k) ? store.get(k) : null),
+        setItem: (k, v) => store.set(k, String(v)),
+    };
+    try {
+        let calls = 0;
+        const baseSec = Math.floor(Date.UTC(2026, 11, 29, 13, 6, 0) / 1000);
+        const mockFetch = async () => {
+            calls++;
+            return {
+                ok: true,
+                headers: { get: (k) => (k.toLowerCase() === "expires" ? null : null) },
+                json: async () => ({
+                    timestamp: baseSec,
+                    marketData: { "/items/coin": { 0: { a: 1, b: 1 } } },
+                }),
+            };
+        };
+
+        // Initial forced fetch populates serverTimestamp & expiresAt (+1h fallback when Expires header not CORS-exposed)
+        const s1 = await fetchPrices({
+            endpoints: ["https://example.test/m.json"],
+            fetchImpl: mockFetch,
+            force: true,
+            nowMs: baseSec * 1000 + 1000,
+        });
+        assert.equal(calls, 1);
+        assert.equal(s1.serverTimestamp, baseSec * 1000);
+        assert.equal(s1.expiresAt, baseSec * 1000 + 3600 * 1000);
+
+        // Within 1h TTL: non-forced call makes 0 network requests
+        await fetchPrices({
+            endpoints: ["https://example.test/m.json"],
+            fetchImpl: mockFetch,
+            nowMs: baseSec * 1000 + 30 * 60 * 1000,
+        });
+        assert.equal(calls, 1, "fresh cached prices must skip network");
+
+        // Force bypasses TTL
+        await fetchPrices({
+            endpoints: ["https://example.test/m.json"],
+            fetchImpl: mockFetch,
+            force: true,
+            nowMs: baseSec * 1000 + 30 * 60 * 1000,
+        });
+        assert.equal(calls, 2, "manual force refresh must hit network");
+
+        // After TTL expires: non-forced call fetches again
+        await fetchPrices({
+            endpoints: ["https://example.test/m.json"],
+            fetchImpl: mockFetch,
+            nowMs: s1.expiresAt + 5000,
+        });
+        assert.equal(calls, 3, "expired prices must refresh automatically");
+
+        // Persisted payload includes serverTimestamp and expiresAt
+        const saved = JSON.parse(store.get(MARKET_CACHE_KEY));
+        assert.equal(saved.serverTimestamp, baseSec * 1000);
+        assert.ok(saved.expiresAt > baseSec * 1000);
+    } finally {
+        globalThis.localStorage = prevLS;
+    }
+});
+
 test("computeProfitSummary ranks batch zones accurately by dailyNoRngAfterTaxProfit (incl. negative and K/M/B)", () => {
     const resolver = (hrid) => ({
         price: hrid === "/items/spaceberry_cake" ? 1000 : 10,

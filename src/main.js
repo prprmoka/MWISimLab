@@ -10546,7 +10546,7 @@ const refreshProfitAndScores = () => {
 
 onPricesUpdated(refreshProfitAndScores);
 document.getElementById("buttonGetPrices")?.addEventListener("click", () => {
-    fetchPrices();
+    fetchPrices({ force: true });
 });
 for (const id of ["selectPrices_drops", "selectPrices_consumables"]) {
     document.getElementById(id)?.addEventListener("change", refreshProfitAndScores);

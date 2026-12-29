@@ -1,5 +1,5 @@
 export const SIM_SETTINGS_STORAGE_KEY = "mwi_sim_user_settings_v1";
-export const BRIDGE_RECOMMENDED_VERSION = "2.1.6";
+export const BRIDGE_RECOMMENDED_VERSION = "2.1.7";
 export const BRIDGE_RAW_UPDATE_URL =
     "https://raw.githubusercontent.com/prprmoka/MWISimLab/feat/trigger-opt-fast/userscripts/mwi-sim-bridge.user.js";
 export const REPO_ISSUES_URL = "https://github.com/prprmoka/MWISimLab/issues";

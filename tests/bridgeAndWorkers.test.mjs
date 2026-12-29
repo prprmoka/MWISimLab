@@ -267,7 +267,7 @@ test("bridge v2.0 captures self, party, teammates, shrines, battle consumables a
 
     // Simulator side reads payload
     const sim = loadBridgeSandbox({ hostname: "127.0.0.1", gmStore });
-    assert.equal(sim.sandbox.window.__MWI_SIM_BRIDGE__.version, "2.1.6");
+    assert.equal(sim.sandbox.window.__MWI_SIM_BRIDGE__.version, "2.1.7");
     assert.ok(sim.dispatched.includes("mwi-sim-bridge-ready"));
     const payload = sim.sandbox.window.__MWI_SIM_BRIDGE__.getPayload();
 
@@ -411,7 +411,7 @@ test("bridge v2.1.1 responds over document CustomEvent channel when unsafeWindow
     sandbox.globalThis = sandbox;
     vm.runInContext(scriptSource, vm.createContext(sandbox));
 
-    assert.equal(sharedDocument.documentElement.getAttribute("data-mwi-sim-bridge-version"), "2.1.6");
+    assert.equal(sharedDocument.documentElement.getAttribute("data-mwi-sim-bridge-version"), "2.1.7");
 
     const response = await new Promise((resolve) => {
         const handler = (e) => {
@@ -429,7 +429,7 @@ test("bridge v2.1.1 responds over document CustomEvent channel when unsafeWindow
     assert.equal(response.payload.playerIDs[0], "EventHero");
 });
 
-test("bridge v2.1.6 captures dungeon token shop and guild score data from init_client_data and game localStorageUtil cache", () => {
+test("bridge v2.1.7 captures dungeon token shop and guild score data from init_client_data and game localStorageUtil cache", () => {
     const gmStore = new Map();
     const game = loadBridgeSandbox({ hostname: "www.milkywayidle.com", gmStore });
     const pushFrame = (obj) => {
@@ -511,6 +511,82 @@ test("bridge v2.1.6 captures dungeon token shop and guild score data from init_c
     assert.ok(savedShop["/shop_items/orions_star"]);
     assert.equal(savedGuild.combatGuildBuffs[0].guildBuffHrid, "/guild_buffs/force_combat");
     assert.equal(savedGuild.creditSources[0].itemHrid, "/items/milk");
+});
+
+test("bridge v2.1.7 keeps map-keyed belt items lacking itemLocationHrid and exports only slotted combat talismans", () => {
+    const gmStore = new Map();
+    const game = loadBridgeSandbox({ hostname: "www.milkywayidle.com", gmStore });
+    const pushFrame = (obj) => {
+        const ev = new game.MockMessageEvent(JSON.stringify(obj), "wss://api.milkywayidle.com/ws");
+        void ev.data;
+    };
+    pushFrame({
+        type: "init_character_data",
+        character: { id: 1, name: "SelfBelt" },
+        characterSkills: [{ skillHrid: "/skills/magic", level: 100 }],
+        characterItems: [
+            { itemLocationHrid: "/item_locations/belt", itemHrid: "/items/dragon_belt", enhancementLevel: 3 },
+        ],
+        characterTalismans: [
+            { id: 10, slotIndex: 0, talismanTypeHrid: "/talisman_types/combat", modifiers: [{ hrid: "/talisman_modifiers/smite", grade: 5 }] },
+            { id: 11, slotIndex: 1, talismanTypeHrid: "/talisman_types/combat", modifiers: [{ hrid: "/talisman_modifiers/magic_damage", grade: 9 }], pendingModifiers: [{ hrid: "/talisman_modifiers/smite", grade: 6 }] },
+            { id: 12, slotIndex: 2, talismanTypeHrid: "/talisman_types/skilling", modifiers: [{ hrid: "/talisman_modifiers/attack_speed", grade: 3 }] },
+        ],
+        characterAbilities: [],
+    });
+    pushFrame({
+        type: "party_updated",
+        partyInfo: {
+            partySlotMap: { "0": { characterID: 1, name: "SelfBelt" }, "1": { characterID: 2, name: "MateBelt" } },
+            party: { actionHrid: "/actions/combat/fly", difficultyTier: 0 },
+        },
+    });
+    pushFrame({
+        type: "profile_shared",
+        profile: {
+            sharableCharacter: { id: 2, name: "MateBelt" },
+            characterSkills: [{ characterID: 2, skillHrid: "/skills/magic", level: 100 }],
+            wearableItemMap: {
+                // Intentionally omit itemLocationHrid on value object to test map-key fallback
+                "/item_locations/belt": { itemHrid: "/items/orions_belt", enhancementLevel: 5 },
+            },
+            slottedTalismans: [
+                { slotIndex: 1, talismanTypeHrid: "/talisman_types/combat", modifiers: [{ hrid: "/talisman_modifiers/echo", grade: 6 }] },
+            ],
+            equippedAbilities: [],
+        },
+    });
+
+    const sim = loadBridgeSandbox({ hostname: "prprmoka.github.io", gmStore });
+    const payload = sim.sandbox.window.__MWI_SIM_BRIDGE__.getPayload();
+    const selfJson = JSON.parse(payload.exportObj["1"]);
+    const mateJson = JSON.parse(payload.exportObj["2"]);
+    assert.equal(selfJson.talismans.length, 1);
+    assert.equal(selfJson.talismans[0].slotIndex, 1);
+    assert.equal(selfJson.talismans[0].modifiers[0].grade, 6);
+    assert.equal(selfJson.talismans[0].pendingModifiers, undefined);
+    assert.equal(selfJson.player.equipment[0].itemLocationHrid, "/item_locations/belt");
+    assert.equal(mateJson.player.equipment[0].itemLocationHrid, "/item_locations/belt");
+    assert.equal(mateJson.player.equipment[0].itemHrid, "/items/orions_belt");
+    assert.equal(mateJson.talismans.length, 1);
+    assert.equal(mateJson.talismans[0].modifiers[0].hrid, "/talisman_modifiers/echo");
+
+    // Also verify characterTalismanDict alias is captured cleanly.
+    pushFrame({
+        type: "init_character_data",
+        character: { id: 1, name: "DictHero" },
+        characterSkills: [{ skillHrid: "/skills/magic", level: 100 }],
+        characterItems: [{ itemLocationHrid: "/item_locations/belt", itemHrid: "/items/orions_belt", enhancementLevel: 0 }],
+        characterTalismanDict: {
+            "99": { id: 99, slotIndex: 2, talismanTypeHrid: "/talisman_types/combat", modifiers: [{ hrid: "/talisman_modifiers/cast_speed", grade: 5 }] },
+        },
+        characterAbilities: [],
+    });
+    const dictPayload = sim.sandbox.window.__MWI_SIM_BRIDGE__.getPayload();
+    const dictSelf = JSON.parse(dictPayload.exportObj["1"]);
+    assert.equal(dictSelf.talismans.length, 1);
+    assert.equal(dictSelf.talismans[0].slotIndex, 2);
+    assert.equal(dictSelf.talismans[0].modifiers[0].hrid, "/talisman_modifiers/cast_speed");
 });
 
 test("simulationWorkerPool manual worker helpers clamp properly and default to min(4, max)", () => {

@@ -4,6 +4,7 @@ import openableLootDropMap from "./combatsimulator/data/openableLootDropMap.json
 export const COIN_HRID = "/items/coin";
 export const MARKET_TAX_RATE = 0.05;
 export const MARKET_CACHE_KEY = "mwi_sim_market_prices_v1";
+export const MARKET_CACHE_TTL_MS = 60 * 60 * 1000;
 
 const MARKET_ENDPOINTS = [
     "https://www.milkywayidle.com/game_data/marketplace.json",
@@ -12,9 +13,40 @@ const MARKET_ENDPOINTS = [
 
 let rawMarketData = null;
 let lastUpdatedAt = 0;
+let lastServerTimestamp = 0;
+let lastExpiresAt = 0;
 let lastSourceUrl = "";
 let priceListeners = new Set();
 const manualPriceOverrides = new Map();
+
+function computeExpiresAt(response, serverTimestamp, now) {
+    const expiresHeader = response?.headers?.get?.("expires");
+    if (expiresHeader) {
+        const parsed = Date.parse(expiresHeader);
+        if (Number.isFinite(parsed) && parsed > now) {
+            return parsed;
+        }
+    }
+    if (Number.isFinite(serverTimestamp) && serverTimestamp > 0 && serverTimestamp + MARKET_CACHE_TTL_MS > now) {
+        return serverTimestamp + MARKET_CACHE_TTL_MS;
+    }
+    return now + MARKET_CACHE_TTL_MS;
+}
+
+function normalizeServerTimestamp(value) {
+    const num = Number(value);
+    if (!Number.isFinite(num) || num <= 0) return 0;
+    // Official marketplace.json sends Unix seconds; guard against ms just in case.
+    return num < 1e12 ? num * 1000 : num;
+}
+
+function formatPriceTooltip(updatedAt, serverTimestamp, expiresAt) {
+    const lines = [];
+    const dataTime = serverTimestamp || updatedAt;
+    if (dataTime > 0) lines.push(`数据时间: ${new Date(dataTime).toLocaleString()}`);
+    if (expiresAt > 0) lines.push(`预计刷新: ${new Date(expiresAt).toLocaleString()}`);
+    return lines.join("\n");
+}
 
 function normalizePositive(value) {
     const num = Number(value);
@@ -113,6 +145,8 @@ export function getMarketStatus() {
     return {
         loaded: Boolean(rawMarketData && Object.keys(rawMarketData).length > 0),
         updatedAt: lastUpdatedAt,
+        serverTimestamp: lastServerTimestamp,
+        expiresAt: lastExpiresAt,
         sourceUrl: lastSourceUrl,
         itemCount: rawMarketData ? Object.keys(rawMarketData).length : 0,
     };
@@ -250,10 +284,15 @@ function notifyPriceListeners() {
     }
 }
 
-export function loadMarketDataObject(marketData, { updatedAt = Date.now(), sourceUrl = "manual" } = {}) {
+export function loadMarketDataObject(
+    marketData,
+    { updatedAt = Date.now(), serverTimestamp = 0, expiresAt = 0, sourceUrl = "manual" } = {}
+) {
     if (!marketData || typeof marketData !== "object") return false;
     rawMarketData = marketData;
     lastUpdatedAt = Number(updatedAt) || Date.now();
+    lastServerTimestamp = normalizeServerTimestamp(serverTimestamp);
+    lastExpiresAt = Number.isFinite(Number(expiresAt)) && Number(expiresAt) > 0 ? Number(expiresAt) : 0;
     lastSourceUrl = sourceUrl;
     rebuildWindowPrices();
     notifyPriceListeners();
@@ -262,12 +301,13 @@ export function loadMarketDataObject(marketData, { updatedAt = Date.now(), sourc
 
 let inFlightFetch = null;
 
-function markPriceButtonLoaded(timestamp) {
+function markPriceButtonLoaded(updatedAt, serverTimestamp = 0, expiresAt = 0) {
     const btn = typeof document !== "undefined" ? document.querySelector("#buttonGetPrices") : null;
     if (btn) {
         btn.style.backgroundColor = "#198754";
         btn.style.borderColor = "#198754";
-        if (timestamp) btn.title = new Date(timestamp).toLocaleString();
+        const tip = formatPriceTooltip(updatedAt, serverTimestamp, expiresAt);
+        if (tip) btn.title = tip;
     }
 }
 
@@ -278,11 +318,16 @@ export function hydrateCachedPrices() {
         if (!raw) return false;
         const parsed = JSON.parse(raw);
         if (!parsed?.marketData || typeof parsed.marketData !== "object") return false;
+        const updatedAt = Number(parsed.updatedAt) || 0;
+        const serverTimestamp = normalizeServerTimestamp(parsed.serverTimestamp);
+        const expiresAt = Number(parsed.expiresAt) || (serverTimestamp > 0 ? serverTimestamp + MARKET_CACHE_TTL_MS : 0);
         const loaded = loadMarketDataObject(parsed.marketData, {
-            updatedAt: parsed.updatedAt || 0,
+            updatedAt,
+            serverTimestamp,
+            expiresAt,
             sourceUrl: parsed.sourceUrl || "cache",
         });
-        if (loaded) markPriceButtonLoaded(parsed.updatedAt || 0);
+        if (loaded) markPriceButtonLoaded(updatedAt, serverTimestamp, expiresAt);
         return loaded;
     } catch (err) {
         console.warn("Failed to hydrate cached market prices:", err);
@@ -290,8 +335,17 @@ export function hydrateCachedPrices() {
     }
 }
 
-export async function fetchPrices({ endpoints = MARKET_ENDPOINTS, fetchImpl = globalThis.fetch } = {}) {
+export async function fetchPrices({
+    endpoints = MARKET_ENDPOINTS,
+    fetchImpl = globalThis.fetch,
+    force = false,
+    nowMs = Date.now(),
+} = {}) {
     if (typeof fetchImpl !== "function") {
+        return getMarketStatus();
+    }
+    const isFresh = Boolean(rawMarketData && Object.keys(rawMarketData).length > 0 && lastExpiresAt > nowMs);
+    if (!force && isFresh) {
         return getMarketStatus();
     }
     if (inFlightFetch) {
@@ -303,6 +357,7 @@ export async function fetchPrices({ endpoints = MARKET_ENDPOINTS, fetchImpl = gl
         let chosenUrl = "";
         for (const url of endpoints) {
             try {
+                // Simple CORS GET (CloudFront rejects OPTIONS preflight, so avoid custom request headers like If-None-Match).
                 const candidate = await fetchImpl(url, { mode: "cors" });
                 if (candidate && candidate.ok) {
                     response = candidate;
@@ -324,13 +379,22 @@ export async function fetchPrices({ endpoints = MARKET_ENDPOINTS, fetchImpl = gl
             if (!marketData || typeof marketData !== "object") {
                 return getMarketStatus();
             }
-            const now = Date.now();
-            loadMarketDataObject(marketData, { updatedAt: now, sourceUrl: chosenUrl });
+            const fetchedAt = Date.now();
+            const serverTimestamp = normalizeServerTimestamp(payload?.timestamp);
+            const expiresAt = computeExpiresAt(response, serverTimestamp, fetchedAt);
+            loadMarketDataObject(marketData, {
+                updatedAt: fetchedAt,
+                serverTimestamp,
+                expiresAt,
+                sourceUrl: chosenUrl,
+            });
 
             if (typeof localStorage !== "undefined") {
                 try {
                     localStorage.setItem(MARKET_CACHE_KEY, JSON.stringify({
-                        updatedAt: now,
+                        updatedAt: fetchedAt,
+                        serverTimestamp,
+                        expiresAt,
                         sourceUrl: chosenUrl,
                         marketData,
                     }));
@@ -339,7 +403,7 @@ export async function fetchPrices({ endpoints = MARKET_ENDPOINTS, fetchImpl = gl
                 }
             }
 
-            markPriceButtonLoaded(now);
+            markPriceButtonLoaded(fetchedAt, serverTimestamp, expiresAt);
         } catch (err) {
             console.error("Failed parsing market prices:", err);
         }

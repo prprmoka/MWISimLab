@@ -7,6 +7,73 @@
 
 import { saveCachedDungeonShopItems } from "./dungeonProfit.js";
 import { saveCachedGuildScoreData } from "./buildScore.js";
+import { fetchPrices } from "./marketPrices.js";
+
+function hasBeltEquipment(entry) {
+    const equip = entry?.player?.equipment ?? entry?.equipment;
+    if (Array.isArray(equip)) {
+        return equip.some(
+            (item) =>
+                item?.itemHrid &&
+                (item.itemLocationHrid === "/item_locations/belt" ||
+                    item.slot === "/equipment_types/belt" ||
+                    item.slot === "belt")
+        );
+    }
+    if (equip && typeof equip === "object") {
+        const belt = equip["/item_locations/belt"] ?? equip["/equipment_types/belt"] ?? equip.belt;
+        return Boolean(belt && (typeof belt === "string" || belt.itemHrid || belt.hrid));
+    }
+    return false;
+}
+
+function hasTalismanField(entry) {
+    if (!entry || typeof entry !== "object") return false;
+    return Boolean(
+        entry.talismans !== undefined ||
+        entry.characterTalismans !== undefined ||
+        entry.slottedTalismans !== undefined ||
+        entry.profileTalismans !== undefined ||
+        entry.loginTalismans !== undefined ||
+        entry.characterTalismanMap !== undefined ||
+        entry.player?.talismans !== undefined ||
+        entry.player?.slottedTalismans !== undefined ||
+        entry.player?.characterTalismans !== undefined
+    );
+}
+
+export function findPlayersWithBeltMissingTalismans(payload) {
+    const missing = [];
+    if (!payload) return missing;
+    if (payload.mode === "solo") {
+        if (hasBeltEquipment(payload.soloObj) && !hasTalismanField(payload.soloObj)) {
+            missing.push(payload.soloObj?.characterName || "Player 1");
+        }
+        return missing;
+    }
+    if (payload.mode === "group" && payload.exportObj && typeof payload.exportObj === "object") {
+        const positions = payload.meta?.importedPlayerPositions;
+        const names = payload.meta?.playerIDs;
+        for (const slot of ["1", "2", "3", "4", "5"]) {
+            const idx = Number(slot) - 1;
+            if (Array.isArray(positions) && !positions[idx]) continue;
+            const raw = payload.exportObj[slot];
+            if (!raw) continue;
+            let obj = raw;
+            if (typeof raw === "string") {
+                try {
+                    obj = JSON.parse(raw);
+                } catch {
+                    continue;
+                }
+            }
+            if (hasBeltEquipment(obj) && !hasTalismanField(obj)) {
+                missing.push(obj?.characterName || names?.[idx] || `Player ${slot}`);
+            }
+        }
+    }
+    return missing;
+}
 
 function parseImportPayload(rawText) {
     const trimmed = String(rawText ?? "").trim();
@@ -103,11 +170,10 @@ function applyImportedMeta(meta) {
 
 export function applyImportPayloadThroughDom(rawText, { onAfterImport } = {}) {
     const payload = parseImportPayload(rawText);
+    const missingTalismans = findPlayersWithBeltMissingTalismans(payload);
 
-    const getPriceBtn = document.getElementById("buttonGetPrices");
-    if (getPriceBtn) {
-        getPriceBtn.click();
-    }
+    // Respect 1-hour marketplace.json cache instead of clicking #buttonGetPrices (which forces a refresh).
+    fetchPrices();
 
     if (payload.mode === "group") {
         const groupTab = document.getElementById("group-combat-tab");
@@ -129,7 +195,7 @@ export function applyImportPayloadThroughDom(rawText, { onAfterImport } = {}) {
     if (typeof onAfterImport === "function") {
         onAfterImport(payload);
     }
-    return payload;
+    return { ...payload, missingTalismans };
 }
 
 export function initMwitoolsImportBridge({ onAfterImport, showToast } = {}) {
@@ -254,10 +320,16 @@ export function initMwitoolsImportBridge({ onAfterImport, showToast } = {}) {
             ? meta.importedPlayerPositions.filter(Boolean).length
             : 1;
         const missing = Array.isArray(meta?.missingTeammates) ? meta.missingTeammates : [];
+        const missingTalismans = Array.isArray(payload?.missingTalismans) ? payload.missingTalismans : [];
         if (missing.length > 0) {
             const names = missing.map((m) => m.name || `槽位${m.slot}`).join("、");
             showToast?.(
                 `已导入 ${importedCount} 名队员；仍有 ${missing.length} 名队友未捕获资料（${names}），请先在游戏内点击查看他们的个人资料后再点导入。`,
+                "warning"
+            );
+        } else if (missingTalismans.length > 0) {
+            showToast?.(
+                `已导入当前数据（共 ${importedCount} 名队员）。提示：${missingTalismans.join("、")} 已装备腰带，但导入数据中未包含符石词条，请更新桥接脚本至 v2.1.7+ 一键导入或在「战斗符石」页手动补充。`,
                 "warning"
             );
         } else {
@@ -298,8 +370,15 @@ export function initMwitoolsImportBridge({ onAfterImport, showToast } = {}) {
         try {
             const text = await navigator.clipboard.readText();
             if (textareaEl) textareaEl.value = text;
-            applyImportPayloadThroughDom(text, { onAfterImport });
-            showToast?.("已从剪贴板导入数据。", "success");
+            const payload = applyImportPayloadThroughDom(text, { onAfterImport });
+            if (payload.missingTalismans?.length > 0) {
+                showToast?.(
+                    `已从剪贴板导入数据。提示：${payload.missingTalismans.join("、")} 已装备腰带，但 JSON 未包含符石词条（部分第三方 MWITools 导出脚本不含符石），可改用桥接脚本 v2.1.7+ 一键导入或在「战斗符石」页补充。`,
+                    "warning"
+                );
+            } else {
+                showToast?.("已从剪贴板导入数据。", "success");
+            }
             if (modalEl && globalThis.bootstrap?.Modal) {
                 globalThis.bootstrap.Modal.getInstance(modalEl)?.hide();
             }
@@ -311,8 +390,15 @@ export function initMwitoolsImportBridge({ onAfterImport, showToast } = {}) {
     btnApplyJson?.addEventListener("click", () => {
         try {
             const text = textareaEl?.value || "";
-            applyImportPayloadThroughDom(text, { onAfterImport });
-            showToast?.("已导入 JSON 数据。", "success");
+            const payload = applyImportPayloadThroughDom(text, { onAfterImport });
+            if (payload.missingTalismans?.length > 0) {
+                showToast?.(
+                    `已导入 JSON 数据。提示：${payload.missingTalismans.join("、")} 已装备腰带，但 JSON 未包含符石词条（部分第三方 MWITools 导出脚本不含符石），可改用桥接脚本 v2.1.7+ 一键导入或在「战斗符石」页补充。`,
+                    "warning"
+                );
+            } else {
+                showToast?.("已导入 JSON 数据。", "success");
+            }
             if (modalEl && globalThis.bootstrap?.Modal) {
                 globalThis.bootstrap.Modal.getInstance(modalEl)?.hide();
             }
