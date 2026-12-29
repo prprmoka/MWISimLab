@@ -892,6 +892,58 @@ export function initPartyTriggerOptimizer({ getSnapshot, applyTriggerPatch, undo
         tr.appendChild(td);
     };
 
+    const getDeathAvgPerHour = (m) => {
+        if (!m) return null;
+        if (typeof m.avgDeathsPerPlayerPerHour === "number" && Number.isFinite(m.avgDeathsPerPlayerPerHour)) {
+            return m.avgDeathsPerPlayerPerHour;
+        }
+        const pc = Number(m.playerCount);
+        if (pc > 0 && Number.isFinite(Number(m.deathsPerHour))) {
+            return Number(m.deathsPerHour) / pc;
+        }
+        return Number.isFinite(Number(m.deathsPerHour)) ? Number(m.deathsPerHour) : null;
+    };
+
+    const formatDeathCell = (m, snapshot) => {
+        const td = makeEl("td", "text-end small text-nowrap");
+        const avg = getDeathAvgPerHour(m);
+        const max = typeof m?.maxPlayerDeathsPerHour === "number" && Number.isFinite(m.maxPlayerDeathsPerHour)
+            ? m.maxPlayerDeathsPerHour
+            : null;
+        const maxHrid = m?.maxPlayerDeathsHrid || null;
+        const maxName = maxHrid ? getPartyName(snapshot, maxHrid) : null;
+        if (max === null) {
+            td.textContent = fmtNumber(avg, 2);
+            return td;
+        }
+        const topLine = makeEl("div", "", `${partyT("deathAvgShort", "Avg")} ${fmtNumber(avg, 2)}`);
+        const maxText = max > 0 && maxName
+            ? `${partyT("deathMaxShort", "Max")} ${fmtNumber(max, 2)} (${maxName})`
+            : `${partyT("deathMaxShort", "Max")} ${fmtNumber(max, 2)}`;
+        const subLine = makeEl("div", "text-muted", maxText);
+        td.append(topLine, subLine);
+        const breakdown = m?.deathsByPlayer && m.hours > 0
+            ? Object.entries(m.deathsByPlayer)
+                .map(([h, c]) => `${getPartyName(snapshot, h)}: ${fmtNumber((Number(c) || 0) / m.hours, 2)}/h`)
+                .join(" | ")
+            : "";
+        td.title = `${partyT("deathTeamTotal", "Team total")}: ${fmtNumber(m.deathsPerHour, 2)}/h${breakdown ? `\n${breakdown}` : ""}`;
+        return td;
+    };
+
+    const formatDeathCompareText = (m, snapshot) => {
+        if (!m) return "--";
+        const avg = getDeathAvgPerHour(m);
+        if (typeof m.maxPlayerDeathsPerHour !== "number" || !Number.isFinite(m.maxPlayerDeathsPerHour)) {
+            return fmtNumber(avg, 2);
+        }
+        const maxName = m.maxPlayerDeathsHrid ? getPartyName(snapshot, m.maxPlayerDeathsHrid) : null;
+        const maxLabel = m.maxPlayerDeathsPerHour > 0 && maxName
+            ? `${fmtNumber(m.maxPlayerDeathsPerHour, 2)} (${maxName})`
+            : fmtNumber(m.maxPlayerDeathsPerHour, 2);
+        return `${partyT("deathAvgShort", "Avg")} ${fmtNumber(avg, 2)} / ${partyT("deathMaxShort", "Max")} ${maxLabel}`;
+    };
+
     const buildResultRow = (entry, rankText, stateObj) => {
         const tr = makeEl("tr");
         const isSelectable = !isBusy() && lastRun === stateObj && entry.kind === "candidate" && Boolean(entry.valuesById);
@@ -936,10 +988,13 @@ export function initPartyTriggerOptimizer({ getSnapshot, applyTriggerPatch, undo
             return tr;
         }
         tr.appendChild(makeEl("td", "text-end", fmtNumber(m.dps, 2)));
-        tr.appendChild(makeEl("td", "text-end", fmtNumber(m.eph, 2)));
+        const ephValue = m.isDungeon && m.completed > 0 && m.avgCompletionMinutes > 0
+            ? 60 / m.avgCompletionMinutes
+            : m.eph;
+        tr.appendChild(makeEl("td", "text-end", fmtNumber(ephValue, 2)));
         const avgText = m.completed > 0 ? fmtNumber(m.avgCompletionMinutes, 2) : partyT("notCleared", "Not cleared");
         tr.appendChild(makeEl("td", "text-end", avgText));
-        tr.appendChild(makeEl("td", "text-end", fmtNumber(m.deathsPerHour, 2)));
+        tr.appendChild(formatDeathCell(m, latestSnapshot));
         formatStatusCell(tr, entry.kind === "baseline" ? partyT("statusBaseline", "Baseline v0") : partyT("statusOk", "Done"), "bg-info text-dark");
         return tr;
     };
@@ -975,17 +1030,27 @@ export function initPartyTriggerOptimizer({ getSnapshot, applyTriggerPatch, undo
 
     const summaryToMetrics = (summary, mode) => {
         if (!summary) return null;
+        const isDungeon = mode === "dungeon";
+        const eph = isDungeon && summary.hours > 0
+            ? (Number(summary.completed) || 0) / summary.hours
+            : summary.eph;
         return {
-            isDungeon: mode === "dungeon",
+            isDungeon,
             hours: summary.hours,
             encounters: summary.encounters,
-            eph: summary.eph,
+            encountersPerHour: summary.encountersPerHour,
+            eph,
             completed: summary.completed,
             failed: summary.failed,
             avgCompletionMinutes: summary.avgCompletionMinutes,
             dps: summary.dps,
+            playerCount: summary.playerCount ?? null,
             deathsTotal: summary.deaths,
             deathsPerHour: summary.deathsPerHour,
+            avgDeathsPerPlayerPerHour: summary.avgDeathsPerPlayerPerHour ?? null,
+            maxPlayerDeathsPerHour: summary.maxPlayerDeathsPerHour ?? null,
+            maxPlayerDeathsHrid: summary.maxPlayerDeathsHrid ?? null,
+            deathsByPlayer: summary.deathsByPlayer ?? null,
             expPerHour: summary.expPerHour,
             wipeCount: summary.wipes,
         };
@@ -1040,8 +1105,17 @@ export function initPartyTriggerOptimizer({ getSnapshot, applyTriggerPatch, undo
             }
             addRow("EPH", base.eph, recSum.eph, 2);
             addRow("DPS", base.dps, recSum.dps, 2);
-            addRow(partyT("colDeathsPerHour", "Deaths/h"), base.deathsPerHour, recSum.deathsPerHour, 2);
+            addRow(partyT("colDeathsPerHour", "Deaths/h (Avg / Max)"), getDeathAvgPerHour(base), getDeathAvgPerHour(recSum), 2);
+            addRow(partyT("deathTeamTotal", "Team total deaths/h"), base.deathsPerHour, recSum.deathsPerHour, 2);
             addRow(partyT("searchExpPerHour", "Exp/h"), base.expPerHour, recSum.expPerHour, 2);
+            if (base.maxPlayerDeathsHrid || recSum.maxPlayerDeathsHrid) {
+                const trMax = makeEl("tr");
+                trMax.appendChild(makeEl("td", "text-muted", partyT("deathMaxShort", "Max")));
+                trMax.appendChild(makeEl("td", "text-end", formatDeathCompareText(base, stateObj.snapshot || latestSnapshot)));
+                trMax.appendChild(makeEl("td", "text-end", "->"));
+                trMax.appendChild(makeEl("td", "text-end fw-semibold", formatDeathCompareText(recSum, stateObj.snapshot || latestSnapshot)));
+                tbody.appendChild(trMax);
+            }
             table.appendChild(tbody);
             compareEl.appendChild(table);
         }
@@ -1164,7 +1238,28 @@ export function initPartyTriggerOptimizer({ getSnapshot, applyTriggerPatch, undo
         addRow("DPS", fmtNumber(baseline.metrics.dps, 2), fmtNumber(best.metrics.dps, 2), fmtDelta(delta.dps, 2));
         addRow("EPH", fmtNumber(baseline.metrics.eph, 2), fmtNumber(best.metrics.eph, 2), fmtDelta(delta.eph, 2));
         addRow(partyT("colDungeonAvg", "Dungeon Avg"), fmtNumber(baseline.metrics.avgCompletionMinutes, 2), fmtNumber(best.metrics.avgCompletionMinutes, 2), fmtDelta(delta.avgCompletionMinutes, 2));
-        addRow(partyT("colDeathsPerHour", "Deaths/h"), fmtNumber(baseline.metrics.deathsPerHour, 2), fmtNumber(best.metrics.deathsPerHour, 2), fmtDelta(delta.deathsPerHour, 2));
+        addRow(
+            partyT("colDeathsAvg", "Deaths/h (Avg)"),
+            fmtNumber(getDeathAvgPerHour(baseline.metrics), 2),
+            fmtNumber(getDeathAvgPerHour(best.metrics), 2),
+            fmtDelta(
+                getDeathAvgPerHour(baseline.metrics) !== null && getDeathAvgPerHour(best.metrics) !== null
+                    ? getDeathAvgPerHour(best.metrics) - getDeathAvgPerHour(baseline.metrics)
+                    : null,
+                2
+            )
+        );
+        addRow(
+            partyT("deathMaxShort", "Max"),
+            formatDeathCompareText(baseline.metrics, latestSnapshot),
+            formatDeathCompareText(best.metrics, latestSnapshot),
+            fmtDelta(
+                typeof baseline.metrics.maxPlayerDeathsPerHour === "number" && typeof best.metrics.maxPlayerDeathsPerHour === "number"
+                    ? best.metrics.maxPlayerDeathsPerHour - baseline.metrics.maxPlayerDeathsPerHour
+                    : null,
+                2
+            )
+        );
         const caption = makeEl("div", "text-muted mb-1", `${partyT("compareBefore", "Baseline")} -> ${partyT("compareAfter", "Best")}: ${best.label}`);
         compareEl.append(caption, table);
         table.appendChild(tbody);
@@ -1486,12 +1581,15 @@ export function initPartyTriggerOptimizer({ getSnapshot, applyTriggerPatch, undo
         }, 250);
         evaluateLoop(r);
         if (fallbackReason) {
+            const shortDungeonHint = r.isDungeon && r.hours < 72
+                ? partyT("searchFallbackDungeonHours", " (Dungeon duration {{hours}}h is short; clear times may swing by 1 run — suggest >= 120h.)", { hours: r.hours })
+                : "";
             showNotice(
                 partyT(
                     "searchFallbackNotice",
-                    "Native optimizer unavailable ({{reason}}); using WASM single-coordinate evaluation.",
+                    "Native optimizer unavailable ({{reason}}); using WASM single-coordinate evaluation (changes 1 trigger at a time).",
                     { reason: fallbackReason }
-                ),
+                ) + shortDungeonHint,
                 "warning"
             );
         }

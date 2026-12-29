@@ -506,6 +506,8 @@ export function normalizeNativeEvalEntry(entry, modeOrOptions = undefined) {
                 : null,
         deaths: displayNum(m.totalDeaths),
         deathsPerHour: displayNum(m.deathsPerHour),
+        deathsByPlayer: isPlainObject(m.deaths) ? m.deaths : null,
+        playerCount: typeof m.playerCount === "number" && Number.isFinite(m.playerCount) && m.playerCount > 0 ? m.playerCount : null,
         dps: displayNum(m.teamDps),
         expPerHour: displayNum(m.expPerHourTotal),
         expPerHourPerPlayer: displayNum(m.expPerHourPerPlayer),
@@ -789,6 +791,48 @@ function assertNotCancelled(signal) {
     }
 }
 
+export function aggregatePlayerDeathsFromEntries(validEntries, totalHours) {
+    const deathsByPlayer = {};
+    let maxPlayerCount = 0;
+    let totalDeaths = 0;
+    for (const e of validEntries) {
+        totalDeaths += Number(e.deaths || 0);
+        const byPlayer = e.deathsByPlayer || e.rawMetrics?.deaths;
+        if (byPlayer && typeof byPlayer === "object") {
+            let count = 0;
+            for (const [hrid, v] of Object.entries(byPlayer)) {
+                if (!/^player\d+$/.test(hrid)) continue;
+                deathsByPlayer[hrid] = (deathsByPlayer[hrid] || 0) + (Number(v) || 0);
+                count++;
+            }
+            if (count > maxPlayerCount) maxPlayerCount = count;
+        }
+        const pc = Number(e.playerCount || e.rawMetrics?.playerCount || 0);
+        if (pc > maxPlayerCount) maxPlayerCount = pc;
+    }
+    const playerCount = maxPlayerCount > 0 ? maxPlayerCount : Math.max(1, Object.keys(deathsByPlayer).length);
+    const deathsPerHour = totalHours > 0 ? totalDeaths / totalHours : 0;
+    const avgDeathsPerPlayerPerHour = deathsPerHour / playerCount;
+    let maxPlayerDeathsPerHour = 0;
+    let maxPlayerDeathsHrid = null;
+    for (const [hrid, count] of Object.entries(deathsByPlayer).sort(([a], [b]) => a.localeCompare(b))) {
+        const rate = totalHours > 0 ? count / totalHours : 0;
+        if (rate > maxPlayerDeathsPerHour) {
+            maxPlayerDeathsPerHour = rate;
+            maxPlayerDeathsHrid = hrid;
+        }
+    }
+    return {
+        playerCount,
+        deaths: totalDeaths,
+        deathsPerHour,
+        avgDeathsPerPlayerPerHour,
+        maxPlayerDeathsPerHour,
+        maxPlayerDeathsHrid,
+        deathsByPlayer,
+    };
+}
+
 function summarizeEntries(entries, mode, hours) {
     const valid = entries.filter((e) => isValidEntry(e));
     if (valid.length === 0) return null;
@@ -796,22 +840,23 @@ function summarizeEntries(entries, mode, hours) {
     const totalEncounters = valid.reduce((a, e) => a + Number(e.encounters || 0), 0);
     const totalClears = valid.reduce((a, e) => a + Number(e.completed || 0), 0);
     const totalWipes = valid.reduce((a, e) => a + Number(e.wipes || 0), 0);
-    const totalDeaths = valid.reduce((a, e) => a + Number(e.deaths || 0), 0);
+    const encountersPerHour = totalHours > 0 ? totalEncounters / totalHours : 0;
+    const deathStats = aggregatePlayerDeathsFromEntries(valid, totalHours);
     const avg = (field) => valid.reduce((a, e) => a + (Number(e[field]) || 0), 0) / valid.length;
     return {
         samples: valid.length,
         hours: totalHours,
         requestedHours: hours,
         encounters: totalEncounters,
-        eph: totalHours > 0 ? totalEncounters / totalHours : 0,
+        encountersPerHour,
+        eph: mode === "dungeon" ? (totalHours > 0 ? totalClears / totalHours : 0) : encountersPerHour,
         completed: totalClears,
         failed: valid.reduce((a, e) => a + Number(e.failed || 0), 0),
         wipes: totalWipes,
         wipesPer100Hours: totalHours > 0 ? (totalWipes * 100) / totalHours : 0,
         avgCompletionMinutes: mode === "dungeon" ? (totalClears > 0 ? (60 * totalHours) / totalClears : null) : null,
         successPerHour: mode === "dungeon" ? (totalHours > 0 ? totalClears / totalHours : 0) : null,
-        deaths: totalDeaths,
-        deathsPerHour: totalHours > 0 ? totalDeaths / totalHours : 0,
+        ...deathStats,
         dps: avg("dps"),
         expPerHour: avg("expPerHour"),
     };

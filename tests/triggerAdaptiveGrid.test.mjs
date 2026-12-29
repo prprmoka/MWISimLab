@@ -17,8 +17,9 @@ registerHooks({
     },
 });
 
-const { computeZoneHpProfile, buildAdaptiveGridValues } = await import("../src/triggerOptimizerCore.js");
+const { computeMetrics, computeZoneHpProfile, buildAdaptiveGridValues } = await import("../src/triggerOptimizerCore.js");
 const {
+    aggregatePlayerDeathsFromEntries,
     buildParamSpecs,
     alignEvaluatorResults,
     calcFitnessV2,
@@ -287,4 +288,50 @@ test("v3.1 returns V0 when an in-flight pilot stalls", async () => {
         evaluateTasks: () => new Promise(()=>{})});
     assert.equal(result.recommendation.isOriginal, true);
     assert.equal(result.search.budgetStopReason, "budget_exhausted");
+});
+
+test("dungeon computeMetrics uses clears/hour for EPH and excludes monster deaths with avg/max player stats", () => {
+    const ns12h = 12 * 3600e9;
+    const dungeonResult = {
+        simulatedTime: ns12h,
+        isDungeon: true,
+        encounters: 730,
+        dungeonsCompleted: 14,
+        dungeonsFailed: 0,
+        attacks: { player1: {}, player2: {}, player3: {}, player4: {}, player5: {} },
+        deaths: {
+            "/monsters/constellation_mob": 2255,
+            player1: 6,
+            player2: 0,
+            player3: 18,
+            player4: 0,
+            player5: 0,
+        },
+        experienceGained: {},
+        wipeEvents: [],
+    };
+    const m = computeMetrics(dungeonResult, ["player1", "player2", "player3", "player4", "player5"]);
+    assert.equal(m.isDungeon, true);
+    assert.ok(Math.abs(m.eph - 14 / 12) < 1e-12);
+    assert.ok(Math.abs(m.encountersPerHour - 730 / 12) < 1e-12);
+    assert.ok(Math.abs(m.avgCompletionMinutes - 720 / 14) < 1e-12);
+    assert.equal(m.deathsTotal, 24);
+    assert.equal(m.deathsPerHour, 2);
+    assert.equal(m.playerCount, 5);
+    assert.equal(m.avgDeathsPerPlayerPerHour, 0.4);
+    assert.equal(m.maxPlayerDeathsPerHour, 1.5);
+    assert.equal(m.maxPlayerDeathsHrid, "player3");
+
+    const planet = computeMetrics({ ...dungeonResult, isDungeon: false }, ["player1", "player2", "player3", "player4", "player5"]);
+    assert.ok(Math.abs(planet.eph - 730 / 12) < 1e-12);
+    assert.equal(planet.deathsTotal, 24);
+
+    const agg = aggregatePlayerDeathsFromEntries([
+        { deaths: 10, playerCount: 5, deathsByPlayer: { player1: 2, player3: 8, "/monsters/x": 999 } },
+        { deaths: 14, playerCount: 5, deathsByPlayer: { player1: 4, player3: 10 } },
+    ], 12);
+    assert.equal(agg.deaths, 24);
+    assert.equal(agg.avgDeathsPerPlayerPerHour, 0.4);
+    assert.equal(agg.maxPlayerDeathsPerHour, 1.5);
+    assert.equal(agg.maxPlayerDeathsHrid, "player3");
 });

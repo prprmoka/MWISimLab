@@ -10,6 +10,7 @@ import {
     Mulberry32,
     INVALID_SCORE,
     SearchCancelledError,
+    aggregatePlayerDeathsFromEntries,
     vectorKey,
     mean,
     sampleSd,
@@ -340,7 +341,8 @@ function summarizeEntriesV2(entries, mode, hours, { equalWeightDungeon = false }
     const totalClears = valid.reduce((a, e) => a + (e.completed !== undefined ? e.completed : e.dungeonsCompleted ?? 0), 0);
     const totalFailed = valid.reduce((a, e) => a + Number(e.failed || 0), 0);
     const totalWipes = valid.reduce((a, e) => a + Number(e.wipes || 0), 0);
-    const totalDeaths = valid.reduce((a, e) => a + Number(e.deaths || 0), 0);
+    const encountersPerHour = totalHours > 0 ? totalEncounters / totalHours : 0;
+    const deathStats = aggregatePlayerDeathsFromEntries(valid, totalHours);
     const avg = (field) => valid.reduce((a, e) => a + (Number(e[field]) || 0), 0) / valid.length;
     const aggregateSuccessPerHour = mode === "dungeon" ? (totalHours > 0 ? totalClears / totalHours : 0) : null;
     const meanSuccessPerHour =
@@ -352,7 +354,8 @@ function summarizeEntriesV2(entries, mode, hours, { equalWeightDungeon = false }
         hours: totalHours,
         requestedHours: hours,
         encounters: totalEncounters,
-        eph: totalHours > 0 ? totalEncounters / totalHours : 0,
+        encountersPerHour,
+        eph: mode === "dungeon" ? (aggregateSuccessPerHour ?? 0) : encountersPerHour,
         completed: totalClears,
         failed: totalFailed,
         wipes: totalWipes,
@@ -360,8 +363,7 @@ function summarizeEntriesV2(entries, mode, hours, { equalWeightDungeon = false }
         avgCompletionMinutes: mode === "dungeon" ? (totalClears > 0 ? (60 * totalHours) / totalClears : null) : null,
         successPerHour: mode === "dungeon" ? (equalWeightDungeon ? meanSuccessPerHour : aggregateSuccessPerHour) : null,
         ...(mode === "dungeon" ? { aggregateSuccessPerHour, meanSuccessPerHour } : {}),
-        deaths: totalDeaths,
-        deathsPerHour: totalHours > 0 ? totalDeaths / totalHours : 0,
+        ...deathStats,
         dps: avg("dps"),
         expPerHour: avg("expPerHour"),
     };

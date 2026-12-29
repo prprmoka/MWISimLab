@@ -281,13 +281,22 @@ export function computeMetrics(result, playerHrids = []) {
     const completed = Number(result?.dungeonsCompleted) || 0;
     const failed = Number(result?.dungeonsFailed) || 0;
     const isDungeon = Boolean(result?.isDungeon);
-    const eph = hours > 0 ? encounters / hours : 0;
+    const encountersPerHour = hours > 0 ? encounters / hours : 0;
+    // Dungeon EPH measures completed clears per hour (60 / avgCompletionMinutes), not waves.
+    const eph = isDungeon ? (hours > 0 ? completed / hours : 0) : encountersPerHour;
     const avgCompletionMinutes = completed > 0 && hours > 0 ? (60 * hours) / completed : null;
 
-    const rosters =
+    const rosterSet = new Set(
         playerHrids.length > 0
-            ? playerHrids
-            : Object.keys(result?.attacks ?? {}).filter((k) => /^player\d+$/.test(k));
+            ? playerHrids.filter(Boolean)
+            : [
+                  ...Object.keys(result?.attacks ?? {}).filter((k) => /^player\d+$/.test(k)),
+                  ...Object.keys(result?.deaths ?? {}).filter((k) => /^player\d+$/.test(k)),
+              ]
+    );
+    const rosters = Array.from(rosterSet);
+    if (playerHrids.length === 0) rosters.sort();
+
     let damage = 0;
     for (const hrid of rosters) {
         const targets = result?.attacks?.[hrid] ?? {};
@@ -304,11 +313,26 @@ export function computeMetrics(result, playerHrids = []) {
     }
     const dps = seconds > 0 ? damage / seconds : 0;
 
-    const deathsTotal = Object.values(result?.deaths ?? {}).reduce(
-        (acc, n) => acc + (Number(n) || 0),
-        0
-    );
+    // Count player deaths only (exclude monster kills recorded in result.deaths).
+    const deathsByPlayer = {};
+    const deathsPerHourByPlayer = {};
+    let deathsTotal = 0;
+    let maxPlayerDeathsPerHour = 0;
+    let maxPlayerDeathsHrid = null;
+    for (const hrid of rosters) {
+        const count = Number(result?.deaths?.[hrid]) || 0;
+        const rate = hours > 0 ? count / hours : 0;
+        deathsByPlayer[hrid] = count;
+        deathsPerHourByPlayer[hrid] = rate;
+        deathsTotal += count;
+        if (rate > maxPlayerDeathsPerHour) {
+            maxPlayerDeathsPerHour = rate;
+            maxPlayerDeathsHrid = hrid;
+        }
+    }
+    const playerCount = rosters.length > 0 ? rosters.length : 1;
     const deathsPerHour = hours > 0 ? deathsTotal / hours : 0;
+    const avgDeathsPerPlayerPerHour = deathsPerHour / playerCount;
     const expTotal = sumNumericLeaves(result?.experienceGained ?? {});
     const expPerHour = hours > 0 ? expTotal / hours : 0;
     const wipeCount = Array.isArray(result?.wipeEvents) ? result.wipeEvents.length : 0;
@@ -317,13 +341,20 @@ export function computeMetrics(result, playerHrids = []) {
         isDungeon,
         hours,
         encounters,
+        encountersPerHour,
         eph,
         completed,
         failed,
         avgCompletionMinutes,
         dps,
+        playerCount,
         deathsTotal,
         deathsPerHour,
+        avgDeathsPerPlayerPerHour,
+        maxPlayerDeathsPerHour,
+        maxPlayerDeathsHrid,
+        deathsByPlayer,
+        deathsPerHourByPlayer,
         expPerHour,
         wipeCount,
     };
