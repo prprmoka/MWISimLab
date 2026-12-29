@@ -736,7 +736,7 @@
     "workers": "并行 Worker",
     "engineInfo": "引擎 / 服务器",
     "variablesHeader": "可调 current_hp Trigger 条件",
-    "phase2Note": "Stage 42 B_P0：星球 15h 初筛 + 45h 复赛；地牢首版实验策略（排名晋级、定期重评）。8 种子独立保底；原生服务不可用时回退单坐标 WASM 评估。",
+    "phase2Note": "hybrid_v3.1：星球 15h 初筛 + 45h 复赛；地牢排名晋级与定期重评，独立种子复核。无本地原生服务时自动使用浏览器 WASM 多技能组合搜索。",
     "colInclude": "参与",
     "colTargetAbility": "技能槽 / 技能",
     "colOriginal": "原值",

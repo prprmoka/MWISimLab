@@ -634,7 +634,7 @@
     "workers": "Workers",
     "engineInfo": "Engine / Server",
     "variablesHeader": "Adjustable current_hp Triggers",
-    "phase2Note": "Stage 42 B_P0: planet 15h screen + 45h final; dungeon v0 experimental strategy (ranking-only promotion, periodic rescore). 8 fresh seeds safeguard; falls back to single-coordinate WASM if native service is unavailable.",
+    "phase2Note": "hybrid_v3.1: planet 15h screen + 45h final; dungeon ranking-only promotion with periodic rescore and disjoint safeguard verification. Runs browser WASM multi-skill combo search automatically when no local native service is available.",
     "colInclude": "Use",
     "colTargetAbility": "Slot / Ability",
     "colOriginal": "Original",

@@ -1970,13 +1970,24 @@ export function initPartyTriggerOptimizer({ getSnapshot, applyTriggerPatch, undo
             if (searchRun === state) stopSearchRun("budget");
         }, remainingBudgetMs + 5000);
         try {
+            await runner.warmup({ testServer, signal: abortController.signal });
+            if (searchRun !== state) return;
+            if (state.stopped) {
+                finishSearchStopped(state, state.stopped);
+                return;
+            }
+            const searchBudgetMs = prevState.deadlineEpochMs - Date.now();
+            if (searchBudgetMs <= 0) {
+                finishSearchStopped(state, "budget");
+                return;
+            }
             const specs = buildParamSpecs(selected, reqBase);
             const centerVector = selected.map((c) => Number(c.originalValue));
             const result = await runTriggerSearch({
                 specs,
                 centerVector,
                 optimizerSeed: Number(prevState.optimizerSeed ?? 7) >>> 0,
-                budgetMs: remainingBudgetMs,
+                budgetMs: searchBudgetMs,
                 mode,
                 config: {
                     dualRound: Boolean(prevState.dualRound),
@@ -1998,7 +2009,7 @@ export function initPartyTriggerOptimizer({ getSnapshot, applyTriggerPatch, undo
                 onLog: (line) => {
                     if (searchRun === state && state.logs.length < 2000) state.logs.push(String(line));
                 },
-                displayReplayMs: Math.min(remainingBudgetMs * 0.1, Number(prevState.displayReplayMs) || 500),
+                displayReplayMs: Math.min(searchBudgetMs * 0.1, Number(prevState.displayReplayMs) || 500),
             });
             if (searchRun !== state) return;
             if (state.stopped) {

@@ -322,6 +322,79 @@ test("createWasmComboBatchRunner: retires worker that crashes between batches wi
     runner.dispose();
 });
 
+test("createWasmComboBatchRunner: warmup preloads workers, reuses them, and aborts cleanly", async () => {
+    const created = [];
+    const warmupMsgs = [];
+    const runner = createWasmComboBatchRunner({
+        reqBase: makeBaseRequest(),
+        coordinates: makeCoordinates(),
+        playerHrids: ["/players/p1", "/players/p2"],
+        mode: "planet",
+        threads: 2,
+        createWorker: () => {
+            const w = new FakeWorker((worker, msg) => {
+                queueMicrotask(() => {
+                    worker._emit("message", {
+                        data: {
+                            type: "result",
+                            jobId: msg.jobId,
+                            result: makeSimResult({ hours: msg.request.timeLimit / ONE_HOUR_NS, encounters: 150 }),
+                        },
+                    });
+                });
+            });
+            const origPost = w.postMessage.bind(w);
+            w.postMessage = (msg) => {
+                if (msg.type === "warmup") {
+                    warmupMsgs.push(msg);
+                    queueMicrotask(() => {
+                        if (!w.terminated) w._emit("message", { data: { type: "warmup_done", jobId: msg.jobId } });
+                    });
+                }
+                return origPost(msg);
+            };
+            created.push(w);
+            return w;
+        },
+    });
+    await runner.warmup({ testServer: false });
+    assert.equal(created.length, 2);
+    assert.equal(warmupMsgs.length, 2);
+    assert.ok(warmupMsgs.every((m) => m.testServer === false));
+
+    // Reuse the exact same warmed workers for evaluateTasks
+    const res = await runner.evaluateTasks([
+        { candidateId: "a", seed: 1, hours: 10, vector: [5001, 4001] },
+        { candidateId: "b", seed: 2, hours: 10, vector: [6001, 5001] },
+    ]);
+    assert.equal(created.length, 2);
+    assert.equal(res[0].encounters, 150);
+    assert.equal(res[1].encounters, 150);
+    runner.dispose();
+
+    // Abort during warmup terminates workers immediately
+    const abortCreated = [];
+    const abortRunner = createWasmComboBatchRunner({
+        reqBase: makeBaseRequest(),
+        coordinates: makeCoordinates(),
+        playerHrids: ["/players/p1", "/players/p2"],
+        mode: "planet",
+        threads: 2,
+        createWorker: () => {
+            const w = new FakeWorker(() => {});
+            abortCreated.push(w);
+            return w;
+        },
+    });
+    const ac = new AbortController();
+    const wp = abortRunner.warmup({ testServer: true, signal: ac.signal });
+    ac.abort("cancelled");
+    await assert.rejects(() => wp, (err) => err instanceof SearchCancelledError);
+    assert.equal(abortCreated.length, 2);
+    assert.ok(abortCreated.every((w) => w.terminated));
+    abortRunner.dispose();
+});
+
 test("createWasmComboBatchRunner: aligns out-of-order responses and records worker errors", async () => {
     const pending = [];
     const runner = createWasmComboBatchRunner({

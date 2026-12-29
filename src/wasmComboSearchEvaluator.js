@@ -257,6 +257,75 @@ export function createWasmComboBatchRunner({
         return req;
     };
 
+    const ensureWorkers = (count) => {
+        const target = Math.max(1, Math.min(maxWorkers, Math.floor(Number(count) || 1)));
+        while (workers.length < target) {
+            const w = createWorker();
+            setIdleHandlers(w);
+            ensureReady(w).catch(() => {});
+            workers.push(w);
+        }
+        return workers.slice(0, target);
+    };
+
+    /**
+     * Preload and compile the Rust WASM engine + game data in every worker before the
+     * search pilot runs, so cold network/SHA-256/compile time never poisons msPerSimHour.
+     */
+    const warmup = async ({ testServer = false, signal = null } = {}) => {
+        if (disposed) throw new SearchCancelledError("cancelled");
+        if (signal?.aborted) throw makeAbortError(signal);
+        const pool = ensureWorkers(maxWorkers);
+        return new Promise((resolve, reject) => {
+            let settled = false;
+            let done = 0;
+            const finish = (err) => {
+                if (settled) return;
+                settled = true;
+                if (signal) signal.removeEventListener("abort", onAbort);
+                for (const w of pool) {
+                    if (!deadWorkers.has(w)) setIdleHandlers(w);
+                }
+                if (err) reject(err);
+                else resolve();
+            };
+            const onAbort = () => {
+                terminateAll();
+                finish(makeAbortError(signal));
+            };
+            if (signal) signal.addEventListener("abort", onAbort, { once: true });
+
+            for (const worker of pool) {
+                const jobId = `warmup-${++jobSeq}`;
+                let doneOne = false;
+                const markOne = (failed = false) => {
+                    if (settled || disposed || doneOne) return;
+                    doneOne = true;
+                    if (failed) retireWorker(worker);
+                    done += 1;
+                    if (done === pool.length) finish();
+                };
+                worker.onmessage = ({ data }) => {
+                    if (!data || data.jobId !== jobId) return;
+                    if (data.type === "warmup_done" || data.type === "error") {
+                        markOne(data.type === "error");
+                    }
+                };
+                worker.onerror = () => markOne(true);
+                worker.onmessageerror = () => markOne(true);
+                ensureReady(worker)
+                    .then(() => {
+                        if (!settled && !disposed && !deadWorkers.has(worker)) {
+                            worker.postMessage({ type: "warmup", jobId, testServer: Boolean(testServer) });
+                        } else {
+                            markOne(false);
+                        }
+                    })
+                    .catch(() => markOne(true));
+            }
+        });
+    };
+
     const evaluateTasks = async (tasks, opts = {}) => {
         if (disposed) throw new SearchCancelledError("cancelled");
         const externalSignal = opts.signal || null;
@@ -272,12 +341,7 @@ export function createWasmComboBatchRunner({
             vector: task.vector.map((v) => Math.round(Number(v))),
         }));
         const poolCount = Math.max(1, Math.min(maxWorkers, batchTasks.length));
-        while (workers.length < poolCount) {
-            const w = createWorker();
-            setIdleHandlers(w);
-            ensureReady(w).catch(() => {});
-            workers.push(w);
-        }
+        ensureWorkers(poolCount);
 
         const rawResults = new Array(batchTasks.length);
         let nextIdx = 0;
@@ -439,6 +503,7 @@ export function createWasmComboBatchRunner({
     };
 
     return {
+        warmup,
         evaluateTasks,
         dispose,
         threads: maxWorkers,

@@ -6,6 +6,20 @@ const enginePromises = new Map();
 
 self.onmessage = async function (event) {
     const data = event.data || {};
+    if (data.type === "warmup") {
+        const { jobId, testServer } = data;
+        const isTest = testServer === true;
+        try {
+            if (!enginePromises.has(isTest)) {
+                enginePromises.set(isTest, loadEngine(isTest));
+            }
+            await enginePromises.get(isTest);
+            self.postMessage({ type: "warmup_done", jobId });
+        } catch (e) {
+            self.postMessage({ type: "error", jobId, message: String(e?.message ?? e) });
+        }
+        return;
+    }
     if (data.type !== "evaluate") return;
     const { jobId, request, engineMode } = data;
     let simulation = null;
