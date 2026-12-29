@@ -822,6 +822,8 @@
     "phaseReview": "候选复审",
     "phaseSafeguard": "独立保底复核",
     "engineNative": "原生服务（12T v2）",
+    "engineBrowserWasm": "浏览器 WASM 组合搜索（{{threads}}T）",
+    "searchBrowserWasmNotice": "当前环境无本地原生服务（{{reason}}），已切换为浏览器 WASM 多技能组合搜索（hybrid_v3.1，{{threads}} 线程）。",
     "searchChallenger": "优化候选",
     "searchProbableGain": "潜在正向提升（未达 95% 下界）",
     "searchClears": "通关次数",

@@ -18,7 +18,16 @@ import {
     buildTriggerChangeRows,
     formatTriggerChangesReport,
 } from "./triggerOptimizerCore.js";
-import { buildParamSpecs } from "./triggerSearchCore.js";
+import {
+    SearchCancelledError,
+    buildParamSpecs,
+    createEvaluationCache,
+    runTriggerSearch,
+} from "./triggerSearchCore.js";
+import {
+    buildWasmCacheEnvironmentFingerprint,
+    createWasmComboBatchRunner,
+} from "./wasmComboSearchEvaluator.js";
 import {
     getDefaultWorkerCount,
     getMaxWorkerCount,
@@ -1647,6 +1656,20 @@ export function initPartyTriggerOptimizer({ getSnapshot, applyTriggerPatch, undo
 
     function finishSearchCleanup(state) {
         clearSearchTimers(state);
+        try {
+            state?.abortController?.abort(state.stopped || "cancelled");
+        } catch {
+            // ignore
+        }
+        try {
+            state?.wasmRunner?.dispose();
+        } catch {
+            // ignore
+        }
+        if (state) {
+            state.abortController = null;
+            state.wasmRunner = null;
+        }
         terminateSearchWorker(state);
     }
 
@@ -1790,6 +1813,16 @@ export function initPartyTriggerOptimizer({ getSnapshot, applyTriggerPatch, undo
         if (!state) return;
         if (state.stopped) return;
         state.stopped = reason;
+        if (state.kind === "wasm-combo") {
+            try {
+                state.abortController?.abort(reason);
+            } catch {
+                // ignore
+            }
+            state.wasmRunner?.dispose();
+            state.forceTimer = setTimeout(() => finishSearchStopped(state, reason), 100);
+            return;
+        }
         try {
             state.worker?.postMessage({ type: "cancel", jobId: state.jobId });
         } catch {
@@ -1835,7 +1868,7 @@ export function initPartyTriggerOptimizer({ getSnapshot, applyTriggerPatch, undo
             const reason = data.message || data.code || "native service unavailable";
             finishSearchCleanup(state);
             searchRun = null;
-            startLegacyRun(reason);
+            startWasmComboSearchRun(state, reason);
             return;
         }
         if (data.type === "done") {
@@ -1853,6 +1886,135 @@ export function initPartyTriggerOptimizer({ getSnapshot, applyTriggerPatch, undo
         }
         if (data.type === "error") {
             failSearchRun(state, String(data.message || data.code || "search error"));
+        }
+    }
+
+    const MAX_WASM_CACHE_ENTRIES = 20000;
+    const wasmComboCache = createEvaluationCache();
+    function trimWasmComboCache() {
+        if (wasmComboCache.size <= MAX_WASM_CACHE_ENTRIES) return;
+        const removeCount = wasmComboCache.size - MAX_WASM_CACHE_ENTRIES;
+        let removed = 0;
+        for (const key of wasmComboCache.keys()) {
+            wasmComboCache.delete(key);
+            removed++;
+            if (removed >= removeCount) break;
+        }
+    }
+
+    async function startWasmComboSearchRun(prevState, nativeUnavailableReason = null) {
+        if (isBusy()) return;
+        const remainingBudgetMs = prevState.deadlineEpochMs - Date.now();
+        if (remainingBudgetMs <= 0) {
+            searchRun = prevState;
+            finishSearchStopped(prevState, "budget");
+            return;
+        }
+        const reqBase = prevState.reqBase;
+        const selected = prevState.selectedCoords || [];
+        const mode = prevState.mode === "dungeon" ? "dungeon" : "planet";
+        const maxThreads = getMaxWorkerCount(navigator.hardwareConcurrency);
+        const threads = normalizeWorkerCount(
+            prevState.threads || getSavedWorkerCount(navigator.hardwareConcurrency),
+            maxThreads
+        );
+        const testServer = reqBase?.players?.[0]?.extra?.testServer === true;
+        const playerHrids = (reqBase?.players || []).map((p) => p?.input?.hrid).filter(Boolean);
+        let runner;
+        try {
+            runner = createWasmComboBatchRunner({
+                reqBase,
+                coordinates: selected,
+                playerHrids,
+                mode,
+                threads,
+                createWorker: () => new Worker(new URL("trigger-optimizer-worker.js", window.location.href)),
+            });
+        } catch (err) {
+            startLegacyRun(nativeUnavailableReason || String(err?.message || err));
+            return;
+        }
+        const abortController = new AbortController();
+        const state = {
+            ...prevState,
+            kind: "wasm-combo",
+            worker: null,
+            wasmRunner: runner,
+            abortController,
+            stopped: null,
+            uiTimer: null,
+            hardTimer: null,
+            forceTimer: null,
+            deadline: performance.now() + remainingBudgetMs,
+        };
+        searchRun = state;
+        if (actualEngineEl) {
+            actualEngineEl.textContent = `${partyT("engineBrowserWasm", "Browser WASM combo ({{threads}}T)", { threads })} / ${serverLabel(testServer)}`;
+        }
+        showNotice(
+            partyT(
+                "searchBrowserWasmNotice",
+                "Local native service unavailable ({{reason}}); running browser WASM multi-skill combo search (hybrid_v3.1, {{threads}} workers).",
+                { reason: nativeUnavailableReason || "unavailable", threads }
+            ),
+            "info"
+        );
+        setPhase(partyT("phaseInit", "Initial population"));
+        updateButtons();
+        state.uiTimer = setInterval(() => {
+            if (searchRun === state && remainingEl) {
+                remainingEl.textContent = `${(Math.max(0, state.deadline - performance.now()) / 1000).toFixed(1)}s`;
+            }
+        }, 250);
+        state.hardTimer = setTimeout(() => {
+            if (searchRun === state) stopSearchRun("budget");
+        }, remainingBudgetMs + 5000);
+        try {
+            const specs = buildParamSpecs(selected, reqBase);
+            const centerVector = selected.map((c) => Number(c.originalValue));
+            const result = await runTriggerSearch({
+                specs,
+                centerVector,
+                optimizerSeed: Number(prevState.optimizerSeed ?? 7) >>> 0,
+                budgetMs: remainingBudgetMs,
+                mode,
+                config: {
+                    dualRound: Boolean(prevState.dualRound),
+                    threads,
+                    coordinates: selected,
+                },
+                evaluateTasks: (tasks, opts) => runner.evaluateTasks(tasks, opts),
+                cache: wasmComboCache,
+                cacheKeyBase: {
+                    dataFingerprint: "wasm-browser-combo",
+                    server: testServer ? "test" : "live",
+                    engine: "wasm-browser-combo",
+                    environmentFingerprint: buildWasmCacheEnvironmentFingerprint(reqBase, selected, mode),
+                },
+                signal: abortController.signal,
+                onProgress: (progress) => {
+                    if (searchRun === state) updateSearchProgress(state, progress);
+                },
+                onLog: (line) => {
+                    if (searchRun === state && state.logs.length < 2000) state.logs.push(String(line));
+                },
+                displayReplayMs: Math.min(remainingBudgetMs * 0.1, Number(prevState.displayReplayMs) || 500),
+            });
+            if (searchRun !== state) return;
+            if (state.stopped) {
+                finishSearchStopped(state, state.stopped);
+                return;
+            }
+            finishSearchDone(state, result, { server: testServer ? "test" : "live", serviceVersion: "wasm", threads });
+        } catch (err) {
+            if (searchRun !== state) return;
+            if (err instanceof SearchCancelledError || state.stopped) {
+                finishSearchStopped(state, state.stopped || "cancelled");
+            } else {
+                failSearchRun(state, String(err?.message || err));
+            }
+        } finally {
+            trimWasmComboCache();
         }
     }
 
@@ -1906,9 +2068,15 @@ export function initPartyTriggerOptimizer({ getSnapshot, applyTriggerPatch, undo
         const cleanupReserveMs = Math.min(2000, Math.max(0, Math.floor(budgetMs * 0.05)));
         const state = {
             jobId,
+            kind: "native-search",
             worker,
+            wasmRunner: null,
             mode,
             budgetMs,
+            optimizerSeed: params.seed,
+            threads: params.workers,
+            dualRound: Boolean(dualRoundEl?.checked),
+            displayReplayMs: Math.min(budgetMs * 0.1, Math.max(500, params.hours * 250)),
             startedEpochMs,
             deadlineEpochMs,
             startedAt: performance.now(),

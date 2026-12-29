@@ -720,6 +720,8 @@
     "phaseReview": "Candidate review",
     "phaseSafeguard": "Independent safeguard",
     "engineNative": "Native service (12T v2)",
+    "engineBrowserWasm": "Browser WASM combo ({{threads}}T)",
+    "searchBrowserWasmNotice": "Local native service unavailable ({{reason}}); running browser WASM multi-skill combo search (hybrid_v3.1, {{threads}} workers).",
     "searchChallenger": "Optimizer challenger",
     "searchProbableGain": "Probable gain (below 95% LCB)",
     "searchClears": "Clears",
